@@ -6213,3 +6213,10 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
       lift_opt vs base: +15.7% fps, -8.5% CPU per frame at locked 60. v3 on top: +0.1% fps, +0.4% CPU per frame at locked 60, within noise.
     - Checks: lift_opt output is byte-identical run to run; tools/tests, setup/tests pass (test_make_mods needs 4 path arguments); mac/tests: the same errors as a clean HEAD~ (posix scripts / wrap_spu_elf on Windows).
     - Not checked: a real CPU without v3, a Linux/Mac build of this branch.
+
+325. **Map loads crash or hang after some ten warps: SPURS event flags ran out (2026-12-24).**
+     - The game makes a SPURS event flag per file it unpacks, at a new heap address each time, and there is no call that ends one. The runtime kept a host-side slot per address, 64 of them, and never gave one
+       back; when none was free `cellSpursEventFlagInitialize` failed, the inflate set-up (func_00BD5330) with it, and the game's own panic in Decompressor.cpp followed (`[null-write] ... guest-fn=0x00A9DD58`,
+       or a load that never ends). It takes about eight area changes in one session.
+     - Now the wait slot comes from the flag's address (libs/spurs/cellSpurs.c, 256 shared slots, which cannot run out). Two flags on one slot only wake each other to look again.
+     - tests/test_spurs_event_flags_many.c: 2000 flags, two flags that share a slot, 16 waiters at once. In the game: 50 runs with 12 map loads each (600 loads, 30 of the runs with three copies of the game at once), none crashed or hung; the build before crashed or hung in 2 of 4 such runs.

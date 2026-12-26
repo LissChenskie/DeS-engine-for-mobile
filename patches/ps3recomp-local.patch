@@ -10928,7 +10928,7 @@ index 3673985c..91069803 100644
      setcontext(&f->sched->back);
  #endif
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 82ea66c6..59ebed19 100644
+index 82ea66c6..03cbfb96 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
 @@ -12,6 +12,15 @@
@@ -10947,16 +10947,184 @@ index 82ea66c6..59ebed19 100644
  #include "spu_workload.h"   /* SPU image -> lifted-entry dispatch (runtime/spu) */
  #include "spurs_taskset.h"  /* REAL BE CellSpursTaskset layout builders (fork Option-B) */
  #include "../../runtime/ppu/ppu_memory.h"   /* vm_base (guest mem) */
-@@ -137,6 +146,8 @@ static EventFlagSync* ef_sync_alloc(uint32_t ea)
+@@ -82,13 +91,20 @@ static u32           s_next_task_id = 0;
+  * the REAL big-endian kernel layout (see EF_* offsets below) — the SPU side
+  * (lifted task-library code) reads/writes it with DMA + atomics, so the PPU
+  * HLE must operate on the same guest bytes, never a host struct. This side
+- * table (keyed by guest EA) only adds the host mutex + condvar used to block
+- * and wake PPU waiters.
++ * table only adds the host mutex + condvar used to block and wake PPU waiters.
++ *
++ * A flag has no destroy call, so the host cannot know when one is gone. The
++ * table used to hold one slot per flag address, 64 in all, for good: Demon's
++ * Souls makes a flag for every compressed file it loads, at whatever address
++ * its heap gives, and after enough map loads cellSpursEventFlagInitialize
++ * failed. The game then stops on purpose inside its decompressor thread, in
++ * the middle of a loading screen. Now the address only chooses a slot, several
++ * flags may share one, and none is ever used up. Sharing is harmless: a waiter
++ * woken for another flag looks at its own bits again and goes back to sleep.
+  * -----------------------------------------------------------------------*/
+-#define MAX_EVENT_FLAGS 64
++#define EF_SYNC_SLOTS 256   /* a power of two */
+ 
+ typedef struct {
+-    uint32_t            ea;      /* guest EA of the 128-byte flag */
+ #ifdef _WIN32
+     CRITICAL_SECTION    cs;
+     CONDITION_VARIABLE  cv;
+@@ -96,10 +112,11 @@ typedef struct {
+     pthread_mutex_t     mtx;
+     pthread_cond_t      cond;
+ #endif
+-    int                 initialized;
++    int                 state;   /* 0 new, 1 being made, 2 ready */
+ } EventFlagSync;
+ 
+-static EventFlagSync s_ef_sync[MAX_EVENT_FLAGS];
++static EventFlagSync s_ef_sync[EF_SYNC_SLOTS];
++static SPU_THREAD_LOCAL EventFlagSync* s_ef_held;   /* the slot this thread has locked */
+ 
+ /* PPU threads inside cellSpursEventFlagWait. The SPU sets a flag with
+  * GETLLAR/PUTLLC on the guest struct, which never touched the waiter's
+@@ -107,81 +124,57 @@ static EventFlagSync s_ef_sync[MAX_EVENT_FLAGS];
+  * on its SPU task once or twice per 5.3 ms audio block, fell behind, and
+  * GH3's songs played ~60% silence (heard as static). */
+ static volatile long s_ef_ppu_waiters;
++static inline EventFlagSync* ef_sync_slot(uint32_t ea)
++{
++    const uint32_t n = ea >> 7;   /* flags are 128 bytes, aligned */
++    return &s_ef_sync[(n ^ (n >> 8) ^ (n >> 16)) & (EF_SYNC_SLOTS - 1u)];
++}
+ static void ef_line_committed(uint32_t line)
  {
-     for (int i = 0; i < MAX_EVENT_FLAGS; i++) {
-         if (!s_ef_sync[i].initialized) {
-+            { extern void spu_commit_interest_add(uint32_t);   /* fix 114: before the key ef_line_committed matches */
-+              spu_commit_interest_add(ea); }
-             s_ef_sync[i].ea = ea;
-             { extern void (*g_spu_line_commit_hook)(uint32_t);
-               g_spu_line_commit_hook = spurs_commit_hook; }
-@@ -547,6 +558,8 @@ static s32 spurs_initialize_common(u32 spurs_ea, u32 nspus, const char* prefix)
+-    if (!s_ef_ppu_waiters) return;
+-    for (int i = 0; i < MAX_EVENT_FLAGS; i++) {
+-        EventFlagSync* s = &s_ef_sync[i];
+-        if (!s->initialized || (s->ea & ~127u) != line) continue;
+-        /* Take the waiter's lock so the wake cannot fall between its check of
+-         * the flag and its sleep. Caller holds no lock-line lock. */
++    if (!__atomic_load_n(&s_ef_ppu_waiters, __ATOMIC_ACQUIRE)) return;
++    EventFlagSync* s = ef_sync_slot(line);
++    if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != 2) return;
++    /* Take the waiter's lock so the wake cannot fall between its check of
++     * the flag and its sleep. Caller holds no lock-line lock. It may hold this
++     * very slot, for another flag. */
++    const int held = s_ef_held == s;
+ #ifdef _WIN32
+-        EnterCriticalSection(&s->cs); WakeAllConditionVariable(&s->cv); LeaveCriticalSection(&s->cs);
++    if (!held) EnterCriticalSection(&s->cs);
++    WakeAllConditionVariable(&s->cv);
++    if (!held) LeaveCriticalSection(&s->cs);
+ #else
+-        pthread_mutex_lock(&s->mtx); pthread_cond_broadcast(&s->cond); pthread_mutex_unlock(&s->mtx);
++    if (!held) pthread_mutex_lock(&s->mtx);
++    pthread_cond_broadcast(&s->cond);
++    if (!held) pthread_mutex_unlock(&s->mtx);
+ #endif
+-    }
+-}
+-
+-static EventFlagSync* ef_sync_find(uint32_t ea)
+-{
+-    for (int i = 0; i < MAX_EVENT_FLAGS; i++) {
+-        if (s_ef_sync[i].initialized && s_ef_sync[i].ea == ea)
+-            return &s_ef_sync[i];
+-    }
+-    return NULL;
+ }
+ 
+ static void spurs_commit_hook(uint32_t line);
++/* The slot of a flag. Never fails. */
+ static EventFlagSync* ef_sync_alloc(uint32_t ea)
+ {
+-    for (int i = 0; i < MAX_EVENT_FLAGS; i++) {
+-        if (!s_ef_sync[i].initialized) {
+-            s_ef_sync[i].ea = ea;
+-            { extern void (*g_spu_line_commit_hook)(uint32_t);
+-              g_spu_line_commit_hook = spurs_commit_hook; }
++    { extern void spu_commit_interest_add(uint32_t);   /* fix 114: before a waiter on this flag can sleep */
++      spu_commit_interest_add(ea); }
++    EventFlagSync* s = ef_sync_slot(ea);
++    if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == 2) return s;
++    int none = 0;
++    if (__atomic_compare_exchange_n(&s->state, &none, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+ #ifdef _WIN32
+-            InitializeCriticalSection(&s_ef_sync[i].cs);
+-            InitializeConditionVariable(&s_ef_sync[i].cv);
++        InitializeCriticalSection(&s->cs);
++        InitializeConditionVariable(&s->cv);
+ #else
+-            pthread_mutex_init(&s_ef_sync[i].mtx, NULL);
+-            pthread_cond_init(&s_ef_sync[i].cond, NULL);
++        pthread_mutex_init(&s->mtx, NULL);
++        pthread_cond_init(&s->cond, NULL);
+ #endif
+-            s_ef_sync[i].initialized = 1;
+-            return &s_ef_sync[i];
+-        }
+-    }
+-    return NULL;
+-}
+-
+-/* Lenient lookup: a flag touched before we saw its Initialize (alternate init
+- * paths, e.g. taskset2) still gets a sync slot instead of an error. */
+-static EventFlagSync* ef_sync_get(uint32_t ea)
+-{
+-    EventFlagSync* s = ef_sync_find(ea);
+-    if (!s) {
+-        s = ef_sync_alloc(ea);
+-        if (s)
+-            fprintf(stderr, "[cellSpurs] event flag 0x%08X used before Initialize "
+-                            "-- sync slot auto-allocated\n", ea);
++        { extern void (*g_spu_line_commit_hook)(uint32_t);
++          g_spu_line_commit_hook = spurs_commit_hook; }
++        __atomic_store_n(&s->state, 2, __ATOMIC_RELEASE);
++    } else {
++        while (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != 2) Sleep(0);   /* another thread is making it */
+     }
+     return s;
+ }
+ 
+-static void ef_sync_free(EventFlagSync* sync)
+-{
+-    if (!sync) return;
+-#ifdef _WIN32
+-    DeleteCriticalSection(&sync->cs);
+-    /* CONDITION_VARIABLE has no destroy on Windows */
+-#else
+-    pthread_mutex_destroy(&sync->mtx);
+-    pthread_cond_destroy(&sync->cond);
+-#endif
+-    sync->ea = 0;
+-    sync->initialized = 0;
+-}
+-
+ static inline void ef_lock(EventFlagSync* s)
+ {
+ #ifdef _WIN32
+@@ -189,10 +182,12 @@ static inline void ef_lock(EventFlagSync* s)
+ #else
+     pthread_mutex_lock(&s->mtx);
+ #endif
++    s_ef_held = s;
+ }
+ 
+ static inline void ef_unlock(EventFlagSync* s)
+ {
++    s_ef_held = NULL;
+ #ifdef _WIN32
+     LeaveCriticalSection(&s->cs);
+ #else
+@@ -386,7 +381,7 @@ static void spurs_ef_set_locked(uint32_t ea, u16 bits)
+  * syscall or a runtime bridge. Same protocol, takes the lock itself. */
+ void spurs_ef_set_from_spu(uint32_t flag_ea, uint16_t bits)
+ {
+-    EventFlagSync* sync = ef_sync_get(flag_ea);
++    EventFlagSync* sync = ef_sync_alloc(flag_ea);
+     if (!sync) return;
+     ef_lock(sync);
+     spurs_ef_set_locked(flag_ea, (u16)bits);
+@@ -547,6 +542,8 @@ static s32 spurs_initialize_common(u32 spurs_ea, u32 nspus, const char* prefix)
      }
      si->starting = 1;
      si->kernel_live = 1; /* reserve this lifecycle before publishing guest memory */
@@ -10965,7 +11133,7 @@ index 82ea66c6..59ebed19 100644
      __atomic_store_n(&si->ea, spurs_ea, __ATOMIC_RELEASE);
      ReleaseSRWLockExclusive(&si->lock);
      ReleaseSRWLockExclusive(&s_inst_directory_lock);
-@@ -903,6 +916,7 @@ static s32 spurs_create_taskset(CellSpurs* spurs, CellSpursTaskset* taskset,
+@@ -903,6 +900,7 @@ static s32 spurs_create_taskset(CellSpurs* spurs, CellSpursTaskset* taskset,
          return (s32)0x8041090Du; /* host backing safety, before writes */
      taskset = GUEST_PTR(taskset, CellSpursTaskset*);
      memset(taskset, 0, taskset_size);
@@ -10973,7 +11141,7 @@ index 82ea66c6..59ebed19 100644
  
      /* Write the REAL big-endian CellSpursTaskset layout (fork Option-B) so the lifted
       * SPU leaf + spurs_pm_build_context read valid data (the native writes above are
-@@ -947,24 +961,39 @@ s32 cellSpursDestroyTaskset(CellSpursTaskset* taskset)
+@@ -947,24 +945,39 @@ s32 cellSpursDestroyTaskset(CellSpursTaskset* taskset)
      return CELL_OK;
  }
  
@@ -11016,7 +11184,7 @@ index 82ea66c6..59ebed19 100644
      return CELL_OK;
  }
  
-@@ -1017,6 +1046,14 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
+@@ -1017,6 +1030,14 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
      uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
      uint32_t elf_ea     = (uint32_t)(uintptr_t)elf;
      uint32_t context_ea = (uint32_t)(uintptr_t)context;
@@ -11031,7 +11199,7 @@ index 82ea66c6..59ebed19 100644
  
      /* taskId/taskset are guest EAs; translate before deref. elf/context stay
       * guest EAs (handled below — elf is translated for load, context kept EA). */
-@@ -1085,7 +1122,7 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
+@@ -1085,7 +1106,7 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
              g_ydkj_real_taskset_ea = taskset_ea;
              g_ydkj_real_taskid     = i;
  
@@ -11040,7 +11208,7 @@ index 82ea66c6..59ebed19 100644
                     " ctx=0x%08X lsp=%08X %08X %08X %08X)\n",
                     s_tasks[i].id, elf, task_arg[0], task_arg[1], task_arg[2], task_arg[3],
                     context_ea, task_lsp[0], task_lsp[1], task_lsp[2], task_lsp[3]);
-@@ -1157,11 +1194,18 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
+@@ -1157,11 +1178,18 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
                   * as the guest EA (the SPU job's DMA uses guest EAs / r3). */
                  const uint8_t* host_elf = GUEST_PTR(elf, const uint8_t*);
                  size_t sz = spu_elf_image_size(host_elf, 2u * 1024 * 1024);
@@ -11060,7 +11228,7 @@ index 82ea66c6..59ebed19 100644
              }
              return CELL_OK;
          }
-@@ -1216,8 +1260,9 @@ s32 _cellSpursTaskAttributeInitialize(CellSpursTaskAttribute* attr, u32 revision
+@@ -1216,8 +1244,9 @@ s32 _cellSpursTaskAttributeInitialize(CellSpursTaskAttribute* attr, u32 revision
        if (s_r8) {
            attr->argument_ea  = (u32)sizeContext;   /* r8 */
            attr->lsPattern_ea = 0;                  /* r9 was a leftover */
@@ -11072,7 +11240,7 @@ index 82ea66c6..59ebed19 100644
        } }
      /* SPURS_TASKATTR_DESC: a THIRD caller shape, found in Saints Row 2. Its
       * taskset builder (func_009F56E0) does not pass eaContext/sizeContext/
-@@ -1250,7 +1295,7 @@ s32 _cellSpursTaskAttributeInitialize(CellSpursTaskAttribute* attr, u32 revision
+@@ -1250,7 +1279,7 @@ s32 _cellSpursTaskAttributeInitialize(CellSpursTaskAttribute* attr, u32 revision
                   d, (u32)attr->eaContext, attr->sizeContext,
                   attr->lsPattern_ea, attr->argument_ea);
        } }
@@ -11081,7 +11249,49 @@ index 82ea66c6..59ebed19 100644
             (u32)eaElf, (u32)eaContext, sizeContext,
             attr->lsPattern_ea, attr->argument_ea);
      return CELL_OK;
-@@ -2127,6 +2172,15 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
+@@ -1982,10 +2011,6 @@ s32 cellSpursEventFlagInitialize(CellSpursTaskset* taskset,
+     if (eventFlag_ea & 0x7F)
+         return CELL_SPURS_TASK_ERROR_ALIGN;
+ 
+-    /* Re-initialization: recycle the sync slot. */
+-    EventFlagSync* old = ef_sync_find(eventFlag_ea);
+-    if (old) ef_sync_free(old);
+-
+     for (uint32_t o = 0; o < EF_GUEST_SIZE; o += 8)
+         vm_write64(eventFlag_ea + o, 0);
+     vm_write8(eventFlag_ea + EF_DIRECTION,  (uint8_t)direction);
+@@ -1995,11 +2020,7 @@ s32 cellSpursEventFlagInitialize(CellSpursTaskset* taskset,
+     vm_write8(eventFlag_ea + EF_IS_IWL, 0);
+     vm_write64(eventFlag_ea + EF_ADDR, (uint64_t)taskset_ea);
+ 
+-    EventFlagSync* sync = ef_sync_alloc(eventFlag_ea);
+-    if (!sync) {
+-        printf("[cellSpurs] EventFlagInitialize: no free sync slots!\n");
+-        return CELL_SPURS_TASK_ERROR_NOMEM;
+-    }
++    ef_sync_alloc(eventFlag_ea);
+ 
+     printf("[cellSpurs] EventFlagInitialize(clearMode=%u, direction=%u) flagEA=0x%08X taskset=0x%08X\n",
+            clearMode, direction, eventFlag_ea, taskset_ea);
+@@ -2028,7 +2049,7 @@ s32 cellSpursEventFlagSet(CellSpursEventFlag* eventFlag, u16 bits)
+     if (!ea)
+         return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+ 
+-    EventFlagSync* sync = ef_sync_get(ea);
++    EventFlagSync* sync = ef_sync_alloc(ea);
+     if (!sync)
+         return CELL_SPURS_TASK_ERROR_STAT;
+ 
+@@ -2081,7 +2102,7 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
+     if (!ea || !bits_ea)
+         return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+ 
+-    EventFlagSync* sync = ef_sync_get(ea);
++    EventFlagSync* sync = ef_sync_alloc(ea);
+     if (!sync)
+         return CELL_SPURS_TASK_ERROR_STAT;
+ 
+@@ -2127,6 +2148,15 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
                              (unsigned long)GetCurrentThreadId(), waits / 500, pattern,
                              mode == CELL_SPURS_EVENT_FLAG_AND ? "AND" : "OR",
                              current, ea);
@@ -11097,7 +11307,25 @@ index 82ea66c6..59ebed19 100644
                      fflush(stderr);
                  }
              }
-@@ -2257,7 +2311,7 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
+@@ -2169,7 +2199,7 @@ s32 cellSpursEventFlagTryWait(CellSpursEventFlag* eventFlag, u16* bits,
+     if (!ea || !bits_ea)
+         return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+ 
+-    EventFlagSync* sync = ef_sync_get(ea);
++    EventFlagSync* sync = ef_sync_alloc(ea);
+     if (!sync)
+         return CELL_SPURS_TASK_ERROR_STAT;
+ 
+@@ -2210,7 +2240,7 @@ s32 cellSpursEventFlagClear(CellSpursEventFlag* eventFlag, u16 bits)
+     if (!ea)
+         return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+ 
+-    EventFlagSync* sync = ef_sync_get(ea);
++    EventFlagSync* sync = ef_sync_alloc(ea);
+     if (!sync)
+         return CELL_SPURS_TASK_ERROR_STAT;
+ 
+@@ -2257,7 +2287,7 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
  s32 _cellSpursSendSignal(void* taskset, u32 taskId)
  {
      uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
@@ -11106,7 +11334,7 @@ index 82ea66c6..59ebed19 100644
      /* Real delivery now that SPU tasks execute (comment was stale). */
      if (taskset_ea) spu_taskset_signal_task(taskset_ea, taskId);
      return CELL_OK;
-@@ -2340,6 +2394,7 @@ s32 _cellSpursJobChainAttributeInitialize(u32 jmRevision, u32 sdkRevision, u64 a
+@@ -2340,6 +2370,7 @@ s32 _cellSpursJobChainAttributeInitialize(u32 jmRevision, u32 sdkRevision, u64 a
      vm_write32((u32)attr_ea + JCATTR_MAX_SIZE_D, 0);
      vm_write32((u32)attr_ea + JCATTR_INIT_SPU,   0);
      vm_write32((u32)attr_ea + JCATTR_NAME,       0);
@@ -11114,7 +11342,7 @@ index 82ea66c6..59ebed19 100644
      printf("[cellSpurs] _JobChainAttributeInitialize(attr=0x%08X entry=0x%08X sizeDesc=%u maxGrab=%u maxCont=%u)\n",
             (u32)attr_ea, (u32)entry_ea, sizeJobDescriptor, maxGrabbedJob, maxContention);
      return CELL_OK;
-@@ -2394,6 +2449,7 @@ s32 cellSpursCreateJobChainWithAttribute(u64 spurs_ea, u64 jc_ea, u64 attr_ea)
+@@ -2394,6 +2425,7 @@ s32 cellSpursCreateJobChainWithAttribute(u64 spurs_ea, u64 jc_ea, u64 attr_ea)
          }
          _n++;
      }
@@ -11122,7 +11350,7 @@ index 82ea66c6..59ebed19 100644
      printf("[cellSpurs] CreateJobChainWithAttribute(jc=0x%08X entry=0x%08X sizeDesc=%u maxGrab=%u name=\"%s\")\n",
             (u32)jc_ea, entry, sd_mg >> 16, sd_mg & 0xFFFFu,
             name_ea ? (const char*)(vm_base + name_ea) : "-");
-@@ -2683,6 +2739,16 @@ static void jc_signal_done(u32 jc_ea, int job_index)
+@@ -2683,6 +2715,16 @@ static void jc_signal_done(u32 jc_ea, int job_index)
       * so a data2 pinned at 0 never ends that loop -- with the chain's lwmutex
       * held, which blocks the main thread's teardown behind it. A chain-level
       * signal (job_index < 0) sends 0. */
@@ -11139,7 +11367,7 @@ index 82ea66c6..59ebed19 100644
      u64 d2 = (u64)(unsigned)(job_index < 0 ? 0 : job_index);
      u64 mbox = 0, d3 = 0;
      (void)spurs_event_data3_probe();   /* prime d3_probe_valid */
-@@ -2760,7 +2826,8 @@ static void jc_execute(u32 entry_ea, u32 jc_ea, u32 size_desc)
+@@ -2760,7 +2802,8 @@ static void jc_execute(u32 entry_ea, u32 jc_ea, u32 size_desc)
          if (op == 4) { ret_pc = pc + 8; pc = (u32)(cmd & ~7ull); continue; }  /* CALL */
          if (op == 7) {
              if (ext == (7 | (15 << 3))) {                     /* END */
@@ -11149,7 +11377,7 @@ index 82ea66c6..59ebed19 100644
                  if (jobs) jc_signal_done(jc_ea, jobs - 1);
                  return;
              }
-@@ -2778,8 +2845,33 @@ static void jc_execute(u32 entry_ea, u32 jc_ea, u32 size_desc)
+@@ -2778,8 +2821,33 @@ static void jc_execute(u32 entry_ea, u32 jc_ea, u32 size_desc)
              if (!jg_wait(g_ea)) return;                  /* still closed */
              pc += 8; continue;
          }
@@ -11184,7 +11412,7 @@ index 82ea66c6..59ebed19 100644
          pc += 8;
      }
      printf("[cellSpurs] chain 0x%08X: 4096 commands with no job run after %d "
-@@ -2828,7 +2920,7 @@ static s32 jc_start(u64 jc_ea, const char* who)
+@@ -2828,7 +2896,7 @@ static s32 jc_start(u64 jc_ea, const char* who)
      for (int i = 0; i < MAX_JOBCHAINS; i++) {
          if (s_jobchains[i].jc_ea != (u32)jc_ea) continue;
          s_jobchains[i].run_count++;
@@ -11193,7 +11421,7 @@ index 82ea66c6..59ebed19 100644
              printf("[cellSpurs] %s(jc=0x%08X) run#%d entry=0x%08X\n",
                     who, (u32)jc_ea, s_jobchains[i].run_count, s_jobchains[i].entry_ea);
              jc_dump_commands(who, s_jobchains[i].entry_ea, 16);
-@@ -2937,42 +3029,45 @@ s32 cellSpursKickJobChain(u64 jc_ea, u32 numReadyCount)
+@@ -2937,42 +3005,45 @@ s32 cellSpursKickJobChain(u64 jc_ea, u32 numReadyCount)
  s32 _cellSpursQueueInitialize(u64 spurs_ea, u64 taskset_ea, u64 queue_ea,
                                u64 buffer_ea, u32 size, u32 depth, u32 direction)
  {
@@ -11271,7 +11499,7 @@ index 82ea66c6..59ebed19 100644
      return CELL_OK;
  }
  
-@@ -3446,6 +3541,28 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+@@ -3446,6 +3517,28 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
      uint32_t q = (uint32_t)queue_ea;
      for (uint32_t o = 0; o < 128; o += 4) vm_write32(q + o, 0);
  
@@ -11300,7 +11528,7 @@ index 82ea66c6..59ebed19 100644
      /* W3 at +0x0C is the ring modulus the consumer reduces indices by: the
       * empty test is (W1-W0) mod 2*W3 and the buffer slot is index mod W3
       * (derived at 0x12914..0x129B8). Leaving it zero degenerated both and made
-@@ -3479,3 +3596,202 @@ s32 cellSpursLFQueueAttachLv2EventQueue(u64 queue_ea)
+@@ -3479,3 +3572,202 @@ s32 cellSpursLFQueueAttachLv2EventQueue(u64 queue_ea)
      if (PS3_LOG_FIRST(_n, 8)) printf("[cellSpurs] LFQueueAttachLv2EventQueue(q=0x%08X)\n", (u32)queue_ea);
      return CELL_OK;
  }
@@ -65829,3 +66057,163 @@ index d7f11d65..8c3448e9 100644
  void ps3_ww_report_inline(uint32_t ea,uint64_t value,int width) {(void)ea;(void)value;(void)width;}
  static _Alignas(128) uint8_t memory[0x10000];
  #define PTR(type, ea) ((type*)(uintptr_t)(ea))
+diff --git a/tests/test_spurs_event_flags_many.c b/tests/test_spurs_event_flags_many.c
+new file mode 100644
+index 00000000..714c5f63
+--- /dev/null
++++ b/tests/test_spurs_event_flags_many.c
+@@ -0,0 +1,154 @@
++/* A game makes a SPURS event flag at a new address for every file it unpacks and has no call that ends one: the
++ * host side must never run out (Demon's Souls NOTES fix 325: map loads crashed after some ten warps). 2000 flags,
++ * two flags that share a slot, 16 waiters at once, against the real libs/spurs/cellSpurs.c.
++ * Build: gcc -std=gnu11 -O1 -w -mavx2 -mfma -mcx16 -ffunction-sections -fdata-sections -Wl,--gc-sections
++ *   -Wl,--allow-multiple-definition -Iinclude -Ilibs -Iruntime -Iruntime/spu -Iruntime/ppu -Iruntime/platform
++ *   tests/test_spurs_event_flags_many.c runtime/platform/win32_compat.c runtime/spu/spu_coherency.c -lm -lpthread */
++#include <ps3emu/ps3types.h>
++#include "../libs/spurs/cellSpurs.c"
++#include <pthread.h>
++#include <signal.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++uint8_t* vm_base;
++uint32_t ppu_vm_size = 0x800000; /* 8 MB guest */
++uint32_t g_ww_lo, g_ww_hi, g_barrier_sync_watch;
++uint32_t g_spu_image_src_ea, g_spu_image_ls_start, g_spu_image_span;
++int g_resv_store_active;
++void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
++void ppu_resv_break_store(uint64_t ea) { (void)ea; }
++void sys_event_queue_cancel_by_id(u32 id) { (void)id; }
++void sys_event_queue_uncancel_by_id(u32 id) { (void)id; }
++#define W __attribute__((weak))
++W void spu_ch_wake(spu_context* a) { (void)a; }
++W void (*g_spu_line_commit_hook)(uint32_t);
++W SPU_THREAD_LOCAL volatile unsigned g_spurs_pm_polls;
++W void spu_commit_interest_add(uint32_t a) { (void)a; }
++W void (*g_spu_put_hook)(uint32_t, uint32_t);
++W uint8_t* g_vm_page_bitmap;
++W void spu_lockguard_check(void) { }
++W void spu_taskset_signal_task(uint32_t a, uint32_t b) { (void)a; (void)b; }
++__attribute__((weak)) void spu_ef_bits_post(uint32_t a, uint16_t b) { (void)a; (void)b; }
++__attribute__((weak)) int spu_taskset_signal_parked_obj(uint32_t a, uint32_t b) { (void)a; (void)b; return 0; }
++__attribute__((weak)) void spu_taskset_latch_wake(uint32_t a) { (void)a; }
++
++static int failures;
++static void report(const char* name, int ok) {
++    printf("%s: %s\n", ok ? "PASS" : "FAIL", name);
++    fflush(stdout);
++    if (!ok) failures++;
++}
++#define EA(p) ((uint32_t)(uintptr_t)(p))
++
++/* 1. 2000 distinct 128-byte-aligned addresses, no destroy call exists. */
++static void test_many(void) {
++    const uint32_t base = 0x10000u;
++    int bad = 0;
++    for (int i = 0; i < 2000; i++) {
++        uint32_t ea = base + (uint32_t)i * 0x80u;
++        s32 rc = cellSpursEventFlagInitialize((CellSpursTaskset*)(uintptr_t)0x500000u,
++            (CellSpursEventFlag*)(uintptr_t)ea,
++            CELL_SPURS_EVENT_FLAG_CLEAR_AUTO, CELL_SPURS_EVENT_FLAG_ANY2ANY);
++        if (rc != CELL_OK) { if (bad < 3) printf("  init #%d ea=0x%08X rc=%d\n", i, ea, (int)rc); bad++; }
++    }
++    report("initialize_2000_flags", bad == 0);
++}
++
++/* 2. Two flags sharing one ef_sync_slot: B must not wake A. */
++typedef struct { uint32_t flag_ea, bits_ea; volatile int done; s32 rc; uint16_t got; } WaitJob;
++static void* waiter_fn(void* arg) {
++    WaitJob* j = arg;
++    vm_write16(j->bits_ea, 0x0003);
++    j->rc = cellSpursEventFlagWait((CellSpursEventFlag*)(uintptr_t)j->flag_ea,
++        (u16*)(uintptr_t)j->bits_ea, CELL_SPURS_EVENT_FLAG_AND);
++    j->got = vm_read16(j->bits_ea);
++    __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
++    return NULL;
++}
++static void test_shared_slot(void) {
++    uint32_t A = 0, B = 0;
++    for (uint32_t ea = 0x100000u; ea < 0x100000u + 0x10000u && !B; ea += 0x80u) {
++        if (!A) { A = ea; continue; }
++        if (ef_sync_slot(ea) == ef_sync_slot(A)) B = ea;
++    }
++    if (!A || !B) { report("shared_slot_pair_found", 0); return; }
++    report("shared_slot_pair_found", 1);
++    /* MANUAL clear so setting B cannot consume anything on A. */
++    cellSpursEventFlagInitialize(NULL, (CellSpursEventFlag*)(uintptr_t)A,
++        CELL_SPURS_EVENT_FLAG_CLEAR_MANUAL, CELL_SPURS_EVENT_FLAG_ANY2ANY);
++    cellSpursEventFlagInitialize(NULL, (CellSpursEventFlag*)(uintptr_t)B,
++        CELL_SPURS_EVENT_FLAG_CLEAR_MANUAL, CELL_SPURS_EVENT_FLAG_ANY2ANY);
++    WaitJob j = { .flag_ea = A, .bits_ea = 0x300000u };
++    pthread_t t; pthread_create(&t, NULL, waiter_fn, &j);
++    /* Wait until waiter is inside Wait: it holds the shared slot lock while
++     * sleeping, so acquiring that slot lock proves it is asleep. */
++    while (1) {
++        EventFlagSync* s = ef_sync_slot(A);
++        if (pthread_mutex_trylock(&s->mtx) == 0) { pthread_mutex_unlock(&s->mtx); usleep(1000); }
++        else break; /* locked by waiter */
++    }
++    cellSpursEventFlagSet((CellSpursEventFlag*)(uintptr_t)B, 0xFFFF);
++    usleep(200000);
++    int still_waiting = !__atomic_load_n(&j.done, __ATOMIC_ACQUIRE);
++    int a_clean = vm_read16(A + EF_EVENTS) == 0;
++    cellSpursEventFlagSet((CellSpursEventFlag*)(uintptr_t)A, 0x0003);
++    pthread_join(t, NULL);
++    report("shared_slot_b_does_not_wake_a", still_waiting && a_clean);
++    report("shared_slot_a_wakes_with_right_bits", j.rc == CELL_OK && j.got == 0x0003);
++}
++
++/* 3. 16 waiter threads x 200 rounds, each with a partner setter thread. */
++#define NWORK 16
++#define ROUNDS 200
++typedef struct { uint32_t flag_ea, bits_ea; volatile int ready, finished; int bad; } Worker;
++static void* worker_fn(void* arg) {
++    Worker* w = arg;
++    for (int r = 0; r < ROUNDS; r++) {
++        vm_write16(w->bits_ea, 0x0040);
++        __atomic_store_n(&w->ready, r + 1, __ATOMIC_RELEASE);
++        s32 rc = cellSpursEventFlagWait((CellSpursEventFlag*)(uintptr_t)w->flag_ea,
++            (u16*)(uintptr_t)w->bits_ea, CELL_SPURS_EVENT_FLAG_AND);
++        if (rc != CELL_OK || vm_read16(w->bits_ea) != 0x0040) w->bad++;
++        __atomic_store_n(&w->finished, r + 1, __ATOMIC_RELEASE);
++    }
++    return NULL;
++}
++static void* setter_fn(void* arg) {
++    Worker* w = arg;
++    for (int r = 0; r < ROUNDS; r++) {
++        while (__atomic_load_n(&w->ready, __ATOMIC_ACQUIRE) < r + 1) usleep(100);
++        cellSpursEventFlagSet((CellSpursEventFlag*)(uintptr_t)w->flag_ea, 0x0040);
++        while (__atomic_load_n(&w->finished, __ATOMIC_ACQUIRE) < r + 1) usleep(100);
++    }
++    return NULL;
++}
++static void test_concurrent(void) {
++    static Worker ws[NWORK];
++    pthread_t wt[NWORK], st[NWORK];
++    for (int i = 0; i < NWORK; i++) {
++        ws[i].flag_ea = 0x200000u + (uint32_t)i * 0x80u;
++        ws[i].bits_ea = 0x310000u + (uint32_t)i * 0x10u;
++        cellSpursEventFlagInitialize(NULL, (CellSpursEventFlag*)(uintptr_t)ws[i].flag_ea,
++            CELL_SPURS_EVENT_FLAG_CLEAR_AUTO, CELL_SPURS_EVENT_FLAG_ANY2ANY);
++        pthread_create(&wt[i], NULL, worker_fn, &ws[i]);
++        pthread_create(&st[i], NULL, setter_fn, &ws[i]);
++    }
++    int bad = 0;
++    for (int i = 0; i < NWORK; i++) { pthread_join(wt[i], NULL); pthread_join(st[i], NULL); bad += ws[i].bad; }
++    report("concurrent_16_threads_200_rounds", bad == 0);
++}
++
++int main(void) {
++    signal(SIGALRM, SIG_DFL);
++    alarm(60);
++    vm_base = malloc(ppu_vm_size);
++    if (!vm_base) { puts("FAIL: vm alloc"); return 1; }
++    memset(vm_base, 0, ppu_vm_size);
++    test_many();
++    test_shared_slot();
++    test_concurrent();
++    printf(failures ? "FAILURES: %d\n" : "ALL PASS\n", failures);
++    return failures ? 1 : 0;
++}
