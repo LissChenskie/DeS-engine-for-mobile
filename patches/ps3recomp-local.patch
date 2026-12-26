@@ -38472,18 +38472,10 @@ index bde031ae..4c2e2784 100644
  #ifndef _WIN32
  /* mprotect over the host pages covering [addr, addr+size). */
 diff --git a/runtime/platform/win32_compat.c b/runtime/platform/win32_compat.c
-index 11a74804..80e759b2 100644
+index 11a74804..9e5d3221 100644
 --- a/runtime/platform/win32_compat.c
 +++ b/runtime/platform/win32_compat.c
-@@ -286,13 +286,28 @@ HANDLE CreateEventExA(void* sa, LPCSTR name, DWORD flags, DWORD access)
-     return CreateEventA(sa, (flags & CREATE_EVENT_MANUAL_RESET) != 0,
-                         (flags & CREATE_EVENT_INITIAL_SET) != 0, name);
- }
-+#if !defined(DES_DESKTOP_LINUX) && defined(__linux__) && !defined(__ANDROID__)
-+#  define DES_DESKTOP_LINUX 1
-+#endif
- BOOL SetEvent(HANDLE h)
- {
+@@ -291,8 +291,20 @@ BOOL SetEvent(HANDLE h)
      ps3_obj* o = obj_of(h);
      if (!o || o->kind != OBJ_EVENT) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
      pthread_mutex_lock(&s_lock);
@@ -38504,7 +38496,7 @@ index 11a74804..80e759b2 100644
      pthread_mutex_unlock(&s_lock);
      return TRUE;
  }
-@@ -360,6 +375,11 @@ HANDLE CreateWaitableTimerA(void* sa, BOOL manual_reset, LPCSTR name)
+@@ -360,6 +372,11 @@ HANDLE CreateWaitableTimerA(void* sa, BOOL manual_reset, LPCSTR name)
  }
  HANDLE CreateWaitableTimerW(void* sa, BOOL manual_reset, LPCWSTR name)
  { (void)name; return CreateWaitableTimerA(sa, manual_reset, NULL); }
@@ -38516,7 +38508,7 @@ index 11a74804..80e759b2 100644
  BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER* due, LONG period_ms,
                        void* completion, void* arg, BOOL resume)
  {
-@@ -457,7 +477,12 @@ static void apply_affinity(pthread_t pt, DWORD_PTR mask)
+@@ -457,7 +474,12 @@ static void apply_affinity(pthread_t pt, DWORD_PTR mask)
      cpu_set_t set; CPU_ZERO(&set);
      for (unsigned i = 0; i < 8 * sizeof mask && i < CPU_SETSIZE; i++)
          if (mask & ((DWORD_PTR)1 << i)) CPU_SET(i, &set);
@@ -42137,7 +42129,7 @@ index 79bffe73..4011536e 100644
  }
  #endif
 diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
-index ed2bcf58..53bddcb7 100644
+index ed2bcf58..5ade404d 100644
 --- a/runtime/spu/spu_coherency.c
 +++ b/runtime/spu/spu_coherency.c
 @@ -18,6 +18,7 @@
@@ -42227,7 +42219,7 @@ index ed2bcf58..53bddcb7 100644
  #include <time.h>
  /* Every SPU reservation and every PPU coherent store takes this one lock, so
   * it is acquired very often and held very briefly (a line copy and a short
-@@ -91,6 +145,68 @@ static inline void spu_lockline_relax(void)
+@@ -91,6 +145,65 @@ static inline void spu_lockline_relax(void)
      __builtin_ia32_pause();
  #endif
  }
@@ -42241,9 +42233,6 @@ index ed2bcf58..53bddcb7 100644
 +static volatile int g_lockline_word;
 +/* fix 223: out of line. Inlined (as the PGO build did), its timespec put a frame, eight saved
 + * registers and a stack-protector canary on the uncontended acquire -- every coherent PPU store. */
-+#if !defined(DES_DESKTOP_LINUX) && defined(__linux__) && !defined(__ANDROID__)
-+#  define DES_DESKTOP_LINUX 1
-+#endif
 +#ifdef DES_DESKTOP_LINUX
 +static void spu_lockline_lock_slow(void)
 +#else
@@ -42296,7 +42285,7 @@ index ed2bcf58..53bddcb7 100644
  void spu_lockline_lock(void)
  {
      if (!pthread_mutex_trylock(&g_lockline)) return;
-@@ -103,6 +219,7 @@ void spu_lockline_lock(void)
+@@ -103,6 +216,7 @@ void spu_lockline_lock(void)
      if (pthread_mutex_lock(&g_lockline)) abort();
  }
  void spu_lockline_unlock(void) { if (pthread_mutex_unlock(&g_lockline)) abort(); }
@@ -42304,7 +42293,7 @@ index ed2bcf58..53bddcb7 100644
  #endif
  
  /* ===========================================================================
-@@ -135,9 +252,123 @@ static unsigned char s_coh_bitmap[SPU_COH_BITMAP_SZ];
+@@ -135,9 +249,123 @@ static unsigned char s_coh_bitmap[SPU_COH_BITMAP_SZ];
  typedef struct spu_coh_entry {
      spu_context* ctx;
      struct spu_coh_entry* next;
@@ -42428,7 +42417,7 @@ index ed2bcf58..53bddcb7 100644
  
  unsigned long g_spu_lr_raise = 0;
  
-@@ -149,6 +380,20 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
+@@ -149,6 +377,20 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
       * the bitmap byte. */
      uint32_t line = ea >> SPU_COH_LINE_SHIFT;
      const unsigned char bit = (unsigned char)(1u << (line & 7));
@@ -42449,7 +42438,7 @@ index ed2bcf58..53bddcb7 100644
      if (!(s_coh_bitmap[line >> 3] & bit))
          s_coh_bitmap[line >> 3] |= bit;
      if (!g_spu_coh_bits)
-@@ -156,7 +401,15 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
+@@ -156,7 +398,15 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
  
      if (!ctx) return;
      for (spu_coh_entry* entry = s_coh_ctxs; entry; entry = entry->next)
@@ -42466,7 +42455,7 @@ index ed2bcf58..53bddcb7 100644
      spu_coh_entry* entry = (spu_coh_entry*)malloc(sizeof(*entry));
      if (!entry) {
          fprintf(stderr, "[spu-coh] cannot register reservation holder %p\n", (void*)ctx);
-@@ -165,8 +418,10 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
+@@ -165,8 +415,10 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
      }
      entry->ctx = ctx;
      entry->next = s_coh_ctxs;
@@ -42477,7 +42466,7 @@ index ed2bcf58..53bddcb7 100644
  }
  
  void spu_coh_watch_add(spu_coh_watch* watch, uint32_t ea,
-@@ -180,6 +435,7 @@ void spu_coh_watch_add(spu_coh_watch* watch, uint32_t ea,
+@@ -180,6 +432,7 @@ void spu_coh_watch_add(spu_coh_watch* watch, uint32_t ea,
      watch->opaque = opaque;
      watch->next = s_coh_watches;
      s_coh_watches = watch;
@@ -42485,7 +42474,7 @@ index ed2bcf58..53bddcb7 100644
  }
  
  void spu_coh_watch_remove(spu_coh_watch* watch)
-@@ -188,15 +444,25 @@ void spu_coh_watch_remove(spu_coh_watch* watch)
+@@ -188,15 +441,25 @@ void spu_coh_watch_remove(spu_coh_watch* watch)
          if (*link != watch) continue;
          *link = watch->next;
          watch->next = NULL;
@@ -42512,7 +42501,7 @@ index ed2bcf58..53bddcb7 100644
  
  /* Drop a context from the reserving set.
   *
-@@ -221,9 +487,11 @@ void spu_coh_unregister(spu_context* ctx)
+@@ -221,9 +484,11 @@ void spu_coh_unregister(spu_context* ctx)
          if ((*link)->ctx != ctx) continue;
          spu_coh_entry* entry = *link;
          *link = entry->next;
@@ -42524,7 +42513,7 @@ index ed2bcf58..53bddcb7 100644
      __atomic_store_n(&ctx->coh_listed, 0, __ATOMIC_RELAXED);
      spu_lockline_unlock();
  }
-@@ -246,6 +514,7 @@ void spu_coh_forget_range(uintptr_t lo, uintptr_t hi)
+@@ -246,6 +511,7 @@ void spu_coh_forget_range(uintptr_t lo, uintptr_t hi)
                  fprintf(stderr, "[spu-coh] leaked ctx %p (img=%d) dropped at thread exit\n",
                          (void*)c, entry->ctx->image_id);
              *link = entry->next;
@@ -42532,7 +42521,7 @@ index ed2bcf58..53bddcb7 100644
              free(entry);
          } else {
              link = &entry->next;
-@@ -275,6 +544,9 @@ int spu_coh_is_reserved(uint32_t addr)
+@@ -275,6 +541,9 @@ int spu_coh_is_reserved(uint32_t addr)
   * reference is not enough: ld64 only lets those stay unresolved for dylib
   * symbols). link.exe/lld-link: the linker's own default (see ppu_gcm_pump in
   * ppu_loader.cpp). */
@@ -42542,7 +42531,7 @@ index ed2bcf58..53bddcb7 100644
  #if defined(_MSC_VER)
  void ppu_resv_break_line(uint32_t ea);
  void ppu_resv_break_line_absent(uint32_t ea) { (void)ea; }
-@@ -343,6 +615,7 @@ int spu_coh_reserve_fast(spu_context* ctx, uint32_t ea)
+@@ -343,6 +612,7 @@ int spu_coh_reserve_fast(spu_context* ctx, uint32_t ea)
      __atomic_store_n(&ctx->resv_valid, 0, __ATOMIC_RELAXED);
      __atomic_store_n(&ctx->resv_ea, ea, __ATOMIC_RELAXED);
      __atomic_store_n(&ctx->resv_valid, 1, __ATOMIC_RELAXED);
@@ -42550,7 +42539,7 @@ index ed2bcf58..53bddcb7 100644
      __atomic_thread_fence(__ATOMIC_SEQ_CST);
      return 1;
  }
-@@ -353,30 +626,98 @@ void spu_coh_notify_write_except(uint32_t ea, const void* self)
+@@ -353,30 +623,98 @@ void spu_coh_notify_write_except(uint32_t ea, const void* self)
      ppu_resv_break_line(ea);
      spu_coh_writer_fence();
      spu_coh_wake_watches(line);
@@ -42660,7 +42649,7 @@ index ed2bcf58..53bddcb7 100644
              /* SPU_PUTLLC_WHY=1: name the agent that killed it. A PUTLLC that
               * always fails for "no reservation" is useless without knowing who
               * took it away -- a peer SPU, or the PPU committing to the line. */
-@@ -395,6 +736,81 @@ void spu_coh_notify_write(uint32_t ea)
+@@ -395,6 +733,81 @@ void spu_coh_notify_write(uint32_t ea)
      }
  }
  
