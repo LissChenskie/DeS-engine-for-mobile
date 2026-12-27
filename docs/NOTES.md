@@ -6213,3 +6213,9 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
       lift_opt vs base: +15.7% fps, -8.5% CPU per frame at locked 60. v3 on top: +0.1% fps, +0.4% CPU per frame at locked 60, within noise.
     - Checks: lift_opt output is byte-identical run to run; tools/tests, setup/tests pass (test_make_mods needs 4 path arguments); mac/tests: the same errors as a clean HEAD~ (posix scripts / wrap_spu_elf on Windows).
     - Not checked: a real CPU without v3, a Linux/Mac build of this branch.
+
+327. **Less work per frame on desktop Linux (2026-12-26).**
+     - Textures and meshes are looked at for changes by the clock (whole hashes 60 times a second at most, samples 120), not once a frame. `PS3RECOMP_ENG_LOOK_EVERY_FRAME=1` is the old way and the default on every other system. A clear-only shadow map takes the backend's snapshot (`PS3RECOMP_ENG_CLEAR_SNAPSHOT=0`: off). Pipeline keys are hashed eight bytes at a time.
+     - Desktop Linux no longer defines `DES_DESKTOP_LINUX`, so it takes the runtime paths of fix 240 like Windows and macOS. `-DDES_DESKTOP_LINUX=1` brings the old ones back.
+     - SPU `fa fs fm fma fms fnms` in single precision on x86 with FMA, with an exact correction to truncation; lanes outside its range go through the doubles as before. `-DSPU_X4_OFF=1`: without. 100 million random lanes an operation and 40,560 special ones against integer arithmetic: no difference.
+     - Not covered: NVIDIA and Intel cards; other systems keep what they had.
