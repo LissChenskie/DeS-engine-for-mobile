@@ -6213,3 +6213,8 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
       lift_opt vs base: +15.7% fps, -8.5% CPU per frame at locked 60. v3 on top: +0.1% fps, +0.4% CPU per frame at locked 60, within noise.
     - Checks: lift_opt output is byte-identical run to run; tools/tests, setup/tests pass (test_make_mods needs 4 path arguments); mac/tests: the same errors as a clean HEAD~ (posix scripts / wrap_spu_elf on Windows).
     - Not checked: a real CPU without v3, a Linux/Mac build of this branch.
+
+328. **Pipelines are built off the render thread on desktop Linux (2026-12-26).**
+     - The driver compiled a whole pipeline on the render thread the first time something was drawn. The shader workers now build it; a draw waits up to 3 ms a frame for it and is then left out for that frame, but for occlusion counts, which wait. `RSX_VK_ASYNC_PIPELINES=0`: as before.
+     - `pipelines.bin` beside the shader cache lists the pipelines of earlier sessions; they are built again in the background at the start (`RSX_VK_PIPELINE_WARM=0`: not). It is thrown away when the build, the driver or the card changes.
+     - Not covered: NVIDIA and Intel cards; other systems are as before.
