@@ -6213,3 +6213,8 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
       lift_opt vs base: +15.7% fps, -8.5% CPU per frame at locked 60. v3 on top: +0.1% fps, +0.4% CPU per frame at locked 60, within noise.
     - Checks: lift_opt output is byte-identical run to run; tools/tests, setup/tests pass (test_make_mods needs 4 path arguments); mac/tests: the same errors as a clean HEAD~ (posix scripts / wrap_spu_elf on Windows).
     - Not checked: a real CPU without v3, a Linux/Mac build of this branch.
+
+326. **Camera follows the player the same at any frame rate: US 1.00 disc only (2026-12-24).**
+     - The camera trails the player by a fixed share of the way each frame (0.1 while walking), made for 30 frames a second, so above 30 fps it hung closer and stiffer. The share now follows the frame's length: `1 - (1 - share)^(dt * 30)`, in `des_cam_share` in patches/lifted-code.patch (ppu_recomp_016.cpp, `func_00119670` and the four call sites that use the share). At 1/30 s it returns the share unchanged; `DES_CAM_SHARE=0` gives the old behaviour. The turning speed was right already.
+     - Distance behind a walking player at 30 / 60 / unlimited fps: 0.40 / 0.30 / 0.08 before, 0.40 at 30 and 0.41 at unlimited now.
+     - Not covered: other regions (their lifted code is different and ignores this); measured only on the US 1.00 disc.
