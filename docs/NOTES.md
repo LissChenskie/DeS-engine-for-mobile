@@ -6227,3 +6227,7 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
      than two frames and whose memory differs from its sample is out of date: the memory is shown until the target is drawn again (`eng_mark_*` in libs/video/rsx_draw_engine.c). The engine's own stores do not count.
    - The log says it, 24 times at most: "is out of date, its memory is newer". `RSX_ENGINE_MEMORY_NEWER=0`: as before.
    - libs/video/tests/test_rsx_draw_engine.c: a depth and a colour target whose memory is rewritten; both fail without the change.
+326. **Camera follows the player the same at any frame rate: US 1.00 disc only (2026-12-24).**
+     - The camera trails the player by a fixed share of the way each frame (0.1 while walking), made for 30 frames a second, so above 30 fps it hung closer and stiffer. The share now follows the frame's length: `1 - (1 - share)^(dt * 30)`, in `des_cam_share` in patches/lifted-code.patch (ppu_recomp_016.cpp, `func_00119670` and the four call sites that use the share). At 1/30 s it returns the share unchanged; `DES_CAM_SHARE=0` gives the old behaviour. The turning speed was right already.
+     - Distance behind a walking player at 30 / 60 / unlimited fps: 0.40 / 0.30 / 0.08 before, 0.40 at 30 and 0.41 at unlimited now.
+     - Not covered: other regions (their lifted code is different and ignores this); measured only on the US 1.00 disc.
