@@ -6235,3 +6235,8 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
      - The driver compiled a whole pipeline on the render thread the first time something was drawn. The shader workers now build it; a draw waits up to 3 ms a frame for it and is then left out for that frame, but for occlusion counts, which wait. `RSX_VK_ASYNC_PIPELINES=0`: as before.
      - `pipelines.bin` beside the shader cache lists the pipelines of earlier sessions; they are built again in the background at the start (`RSX_VK_PIPELINE_WARM=0`: not). It is thrown away when the build, the driver or the card changes.
      - Not covered: NVIDIA and Intel cards; other systems are as before.
+327. **Less work per frame on desktop Linux (2026-12-26).**
+     - Textures and meshes are looked at for changes by the clock (whole hashes 60 times a second at most, samples 120), not once a frame. `PS3RECOMP_ENG_LOOK_EVERY_FRAME=1` is the old way and the default on every other system. A clear-only shadow map takes the backend's snapshot (`PS3RECOMP_ENG_CLEAR_SNAPSHOT=0`: off). Pipeline keys are hashed eight bytes at a time.
+     - Desktop Linux no longer defines `DES_DESKTOP_LINUX`, so it takes the runtime paths of fix 240 like Windows and macOS. `-DDES_DESKTOP_LINUX=1` brings the old ones back.
+     - SPU `fa fs fm fma fms fnms` in single precision on x86 with FMA, with an exact correction to truncation; lanes outside its range go through the doubles as before. `-DSPU_X4_OFF=1`: without. 100 million random lanes an operation and 40,560 special ones against integer arithmetic: no difference.
+     - Not covered: NVIDIA and Intel cards; other systems keep what they had.
