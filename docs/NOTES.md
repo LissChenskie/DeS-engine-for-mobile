@@ -6223,6 +6223,7 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
 326. **Camera follows the player the same at any frame rate: US 1.00 disc only (2026-12-24).**
      - The camera trails the player by a fixed share of the way each frame (0.1 while walking), made for 30 frames a second, so above 30 fps it hung closer and stiffer. The share now follows the frame's length: `1 - (1 - share)^(dt * 30)`, in `des_cam_share` in patches/lifted-code.patch (ppu_recomp_016.cpp, `func_00119670` and the four call sites that use the share). At 1/30 s it returns the share unchanged; `DES_CAM_SHARE=0` gives the old behaviour. The turning speed was right already.
      - Distance behind a walking player at 30 / 60 / unlimited fps: 0.40 / 0.30 / 0.08 before, 0.40 at 30 and 0.41 at unlimited now.
+     - Measured on Windows after the merge (2026-12-28), camera point behind a running player, `DES_CAM_SHARE=0` / now: 1.22 / 1.22 at 30 fps, 0.61 / 1.19 at 60, 0.43 / 1.18 at about 85.
      - Not covered: other regions (their lifted code is different and ignores this); measured only on the US 1.00 disc.
 327. **Less work per frame on desktop Linux (2026-12-26).**
      - Textures and meshes are looked at for changes by the clock (whole hashes 60 times a second at most, samples 120), not once a frame. `PS3RECOMP_ENG_LOOK_EVERY_FRAME=1` is the old way and the default on every other system. A clear-only shadow map takes the backend's snapshot (`PS3RECOMP_ENG_CLEAR_SNAPSHOT=0`: off). Pipeline keys are hashed eight bytes at a time.
