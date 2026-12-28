@@ -6220,3 +6220,10 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
        or a load that never ends). It takes about eight area changes in one session.
      - Now the wait slot comes from the flag's address (libs/spurs/cellSpurs.c, 256 shared slots, which cannot run out). Two flags on one slot only wake each other to look again.
      - tests/test_spurs_event_flags_many.c: 2000 flags, two flags that share a slot, 16 waiters at once. In the game: 50 runs with 12 map loads each (600 loads, 30 of the runs with three copies of the game at once), none crashed or hung; the build before crashed or hung in 2 of 4 such runs.
+329. **The title's films as one red plate after a visit to some worlds (2026-12-27).**
+   - A texture at a render target's address was always that target. After the worlds are left, their memory goes to the title, and the frames of the title's films can lie where a world had a depth target. That depth, all far,
+     read as a colour is (1, 0, 0).
+   - Now every colour and depth target keeps a sample (64 places) of the guest memory under it, taken when it is drawn, at most every 32 frames. Drawing never touches guest memory, so a target that has not been drawn for more
+     than two frames and whose memory differs from its sample is out of date: the memory is shown until the target is drawn again (`eng_mark_*` in libs/video/rsx_draw_engine.c). The engine's own stores do not count.
+   - The log says it, 24 times at most: "is out of date, its memory is newer". `RSX_ENGINE_MEMORY_NEWER=0`: as before.
+   - libs/video/tests/test_rsx_draw_engine.c: a depth and a colour target whose memory is rewritten; both fail without the change.
