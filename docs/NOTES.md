@@ -6220,6 +6220,20 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
        or a load that never ends). It takes about eight area changes in one session.
      - Now the wait slot comes from the flag's address (libs/spurs/cellSpurs.c, 256 shared slots, which cannot run out). Two flags on one slot only wake each other to look again.
      - tests/test_spurs_event_flags_many.c: 2000 flags, two flags that share a slot, 16 waiters at once. In the game: 50 runs with 12 map loads each (600 loads, 30 of the runs with three copies of the game at once), none crashed or hung; the build before crashed or hung in 2 of 4 such runs.
+326. **Camera follows the player the same at any frame rate: US 1.00 disc only (2026-12-24).**
+     - The camera trails the player by a fixed share of the way each frame (0.1 while walking), made for 30 frames a second, so above 30 fps it hung closer and stiffer. The share now follows the frame's length: `1 - (1 - share)^(dt * 30)`, in `des_cam_share` in patches/lifted-code.patch (ppu_recomp_016.cpp, `func_00119670` and the four call sites that use the share). At 1/30 s it returns the share unchanged; `DES_CAM_SHARE=0` gives the old behaviour. The turning speed was right already.
+     - Distance behind a walking player at 30 / 60 / unlimited fps: 0.40 / 0.30 / 0.08 before, 0.40 at 30 and 0.41 at unlimited now.
+     - Not covered: other regions (their lifted code is different and ignores this); measured only on the US 1.00 disc.
+327. **Less work per frame on desktop Linux (2026-12-26).**
+     - Textures and meshes are looked at for changes by the clock (whole hashes 60 times a second at most, samples 120), not once a frame. `PS3RECOMP_ENG_LOOK_EVERY_FRAME=1` is the old way and the default on every other system. A clear-only shadow map takes the backend's snapshot (`PS3RECOMP_ENG_CLEAR_SNAPSHOT=0`: off). Pipeline keys are hashed eight bytes at a time.
+     - Desktop Linux no longer defines `DES_DESKTOP_LINUX`, so it takes the runtime paths of fix 240 like Windows and macOS. `-DDES_DESKTOP_LINUX=1` brings the old ones back.
+     - SPU `fa fs fm fma fms fnms` in single precision on x86 with FMA, with an exact correction to truncation; lanes outside its range go through the doubles as before. `-DSPU_X4_OFF=1`: without. 100 million random lanes an operation and 40,560 special ones against integer arithmetic: no difference.
+     - After the merge: a texture that changed once keeps its full check every frame, as before (fix 302). The merged code trusted it again after 255 quiet checks; a small rewrite could then stay unseen for up to 16 checks, the fault of fix 138 (portraits without a face).
+     - Not covered: NVIDIA and Intel cards; other systems keep what they had.
+328. **Pipelines are built off the render thread on desktop Linux (2026-12-26).**
+     - The driver compiled a whole pipeline on the render thread the first time something was drawn. The shader workers now build it; a draw waits up to 3 ms a frame for it and is then left out for that frame, but for occlusion counts, which wait. `RSX_VK_ASYNC_PIPELINES=0`: as before.
+     - `pipelines.bin` beside the shader cache lists the pipelines of earlier sessions; they are built again in the background at the start (`RSX_VK_PIPELINE_WARM=0`: not). It is thrown away when the build, the driver or the card changes.
+     - Not covered: NVIDIA and Intel cards; other systems are as before.
 329. **The title's films as one red plate after a visit to some worlds (2026-12-27).**
    - A texture at a render target's address was always that target. After the worlds are left, their memory goes to the title, and the frames of the title's films can lie where a world had a depth target. That depth, all far,
      read as a colour is (1, 0, 0).
@@ -6227,16 +6241,3 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
      than two frames and whose memory differs from its sample is out of date: the memory is shown until the target is drawn again (`eng_mark_*` in libs/video/rsx_draw_engine.c). The engine's own stores do not count.
    - The log says it, 24 times at most: "is out of date, its memory is newer". `RSX_ENGINE_MEMORY_NEWER=0`: as before.
    - libs/video/tests/test_rsx_draw_engine.c: a depth and a colour target whose memory is rewritten; both fail without the change.
-326. **Camera follows the player the same at any frame rate: US 1.00 disc only (2026-12-24).**
-     - The camera trails the player by a fixed share of the way each frame (0.1 while walking), made for 30 frames a second, so above 30 fps it hung closer and stiffer. The share now follows the frame's length: `1 - (1 - share)^(dt * 30)`, in `des_cam_share` in patches/lifted-code.patch (ppu_recomp_016.cpp, `func_00119670` and the four call sites that use the share). At 1/30 s it returns the share unchanged; `DES_CAM_SHARE=0` gives the old behaviour. The turning speed was right already.
-     - Distance behind a walking player at 30 / 60 / unlimited fps: 0.40 / 0.30 / 0.08 before, 0.40 at 30 and 0.41 at unlimited now.
-     - Not covered: other regions (their lifted code is different and ignores this); measured only on the US 1.00 disc.
-328. **Pipelines are built off the render thread on desktop Linux (2026-12-26).**
-     - The driver compiled a whole pipeline on the render thread the first time something was drawn. The shader workers now build it; a draw waits up to 3 ms a frame for it and is then left out for that frame, but for occlusion counts, which wait. `RSX_VK_ASYNC_PIPELINES=0`: as before.
-     - `pipelines.bin` beside the shader cache lists the pipelines of earlier sessions; they are built again in the background at the start (`RSX_VK_PIPELINE_WARM=0`: not). It is thrown away when the build, the driver or the card changes.
-     - Not covered: NVIDIA and Intel cards; other systems are as before.
-327. **Less work per frame on desktop Linux (2026-12-26).**
-     - Textures and meshes are looked at for changes by the clock (whole hashes 60 times a second at most, samples 120), not once a frame. `PS3RECOMP_ENG_LOOK_EVERY_FRAME=1` is the old way and the default on every other system. A clear-only shadow map takes the backend's snapshot (`PS3RECOMP_ENG_CLEAR_SNAPSHOT=0`: off). Pipeline keys are hashed eight bytes at a time.
-     - Desktop Linux no longer defines `DES_DESKTOP_LINUX`, so it takes the runtime paths of fix 240 like Windows and macOS. `-DDES_DESKTOP_LINUX=1` brings the old ones back.
-     - SPU `fa fs fm fma fms fnms` in single precision on x86 with FMA, with an exact correction to truncation; lanes outside its range go through the doubles as before. `-DSPU_X4_OFF=1`: without. 100 million random lanes an operation and 40,560 special ones against integer arithmetic: no difference.
-     - Not covered: NVIDIA and Intel cards; other systems keep what they had.
