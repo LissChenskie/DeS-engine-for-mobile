@@ -6231,3 +6231,7 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
      - The camera trails the player by a fixed share of the way each frame (0.1 while walking), made for 30 frames a second, so above 30 fps it hung closer and stiffer. The share now follows the frame's length: `1 - (1 - share)^(dt * 30)`, in `des_cam_share` in patches/lifted-code.patch (ppu_recomp_016.cpp, `func_00119670` and the four call sites that use the share). At 1/30 s it returns the share unchanged; `DES_CAM_SHARE=0` gives the old behaviour. The turning speed was right already.
      - Distance behind a walking player at 30 / 60 / unlimited fps: 0.40 / 0.30 / 0.08 before, 0.40 at 30 and 0.41 at unlimited now.
      - Not covered: other regions (their lifted code is different and ignores this); measured only on the US 1.00 disc.
+328. **Pipelines are built off the render thread on desktop Linux (2026-12-26).**
+     - The driver compiled a whole pipeline on the render thread the first time something was drawn. The shader workers now build it; a draw waits up to 3 ms a frame for it and is then left out for that frame, but for occlusion counts, which wait. `RSX_VK_ASYNC_PIPELINES=0`: as before.
+     - `pipelines.bin` beside the shader cache lists the pipelines of earlier sessions; they are built again in the background at the start (`RSX_VK_PIPELINE_WARM=0`: not). It is thrown away when the build, the driver or the card changes.
+     - Not covered: NVIDIA and Intel cards; other systems are as before.
