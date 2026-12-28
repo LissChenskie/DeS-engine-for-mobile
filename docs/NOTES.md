@@ -6231,10 +6231,12 @@ cellSpursTaskAttributeSetExitCodeContainer, sceNpBasicGetMatchingInvitationEntry
      - SPU `fa fs fm fma fms fnms` in single precision on x86 with FMA, with an exact correction to truncation; lanes outside its range go through the doubles as before. `-DSPU_X4_OFF=1`: without. 100 million random lanes an operation and 40,560 special ones against integer arithmetic: no difference.
      - After the merge: a texture that changed once keeps its full check every frame, as before (fix 302). The merged code trusted it again after 255 quiet checks; a small rewrite could then stay unseen for up to 16 checks, the fault of fix 138 (portraits without a face).
      - Not covered: NVIDIA and Intel cards; other systems keep what they had.
+     - Checked on a Steam Deck (2026-12-28, 800 MHz GPU): fps 0 to 2.5% above main, Latria +1.7%; the author's gain was larger.
 328. **Pipelines are built off the render thread on desktop Linux (2026-12-26).**
      - The driver compiled a whole pipeline on the render thread the first time something was drawn. The shader workers now build it; a draw waits up to 3 ms a frame for it and is then left out for that frame, but for occlusion counts, which wait. `RSX_VK_ASYNC_PIPELINES=0`: as before.
      - `pipelines.bin` beside the shader cache lists the pipelines of earlier sessions; they are built again in the background at the start (`RSX_VK_PIPELINE_WARM=0`: not). It is thrown away when the build, the driver or the card changes.
      - Not covered: NVIDIA and Intel cards; other systems are as before.
+     - Checked on a Steam Deck (2026-12-28), empty caches, first 45 s of 1-1 and of the Nexus: frames over 100 ms 1 and 8 to 10 (off: 10 to 12 and 15 to 16), worst 276 ms (off: 752). Frames of 25 to 50 ms are not fewer. 17 early quits: all clean.
 329. **The title's films as one red plate after a visit to some worlds (2026-12-27).**
    - A texture at a render target's address was always that target. After the worlds are left, their memory goes to the title, and the frames of the title's films can lie where a world had a depth target. That depth, all far,
      read as a colour is (1, 0, 0).
