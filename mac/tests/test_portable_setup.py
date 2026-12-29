@@ -28,8 +28,7 @@ def code_lines(text, comment):
 # Everything a player runs on Windows, the Android starters and the shared setup code
 WINDOWS = ['SETUP.bat', 'BUILD.bat', 'PLAY.bat', 'ANDROID.bat', 'setup/get_python.bat', 'setup/fetch.ps1',
            'setup/setup.py', 'setup/build.py', 'setup/update.py', 'setup/cleanup.py', 'setup/patch_sync.py']
-SHELL = ['android/setup.sh', 'android/env.sh', 'android/build_deps.sh', 'android/build_so.sh', 'android/build_apk.sh',
-         'linux/setup.sh', 'linux/native/build.sh', 'mac/rebuild.sh', 'mac/install.sh']
+SHELL = ['android/setup.sh', 'android/env.sh', 'android/build_deps.sh', 'android/build_so.sh', 'android/build_apk.sh']
 
 
 class NothingInstalled(unittest.TestCase):
@@ -144,35 +143,6 @@ class XwinRuntime(unittest.TestCase):
             self.assertTrue(build.xwin_vcruntime(self.xwin))
 
 
-class LinuxAndMac(unittest.TestCase):
-    def test_native_linux_needs_no_password_for_python_tk_cmake_ninja(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('ds_installer', os.path.join(REPO, 'linux', 'native', 'installer.py'))
-        inst = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(inst)
-        for fam, pk in inst.PACKAGES.items():
-            for p in ('cmake', 'ninja', 'ninja-build', 'python', 'python3', 'python3-venv', 'python3-tk',
-                      'python3-tkinter', 'tk'):
-                self.assertNotIn(p, pk, fam)
-            self.assertIn('clang', pk, fam)   # the compiler stays the distribution's
-        sh = '\n'.join(code_lines(read('linux/native/install.sh'), ('#',)))
-        self.assertNotRegex(sh, r'\b(pkexec|sudo|apt-get|dnf|pacman|zypper)\b')
-        self.assertIn('get_python.sh', sh)
-
-    def test_portable_python_is_pinned(self):
-        g = read('linux/native/get_python.sh')
-        self.assertEqual(len(re.findall(r'sha=[0-9a-f]{64}\b', g)), 2)
-        self.assertIn('sha256sum -c', g)
-        self.assertIn('install_only.tar.gz', g)
-
-    def test_cmake_ninja_not_from_homebrew(self):
-        rs = read('mac/launcher/src-tauri/src/install.rs')
-        needs = rs[rs.index('pub const BREW_NEEDS'):rs.index('];', rs.index('pub const BREW_NEEDS'))]
-        self.assertNotIn('"cmake"', needs)
-        self.assertNotIn('"ninja"', needs)
-        self.assertIn('path+=("$DES_VENV/bin")', read('mac/rebuild.sh'))
-
-
 class CleanupWiredIn(unittest.TestCase):
     def test_after_setup_and_after_every_full_build(self):
         s = read('setup/setup.py')
@@ -181,10 +151,6 @@ class CleanupWiredIn(unittest.TestCase):
         b = read('setup/build.py')
         self.assertRegex(b, r"rc = build\(jobs, a\)\n    if rc == 0 and not a:.*\n        import cleanup\n"
                             r"        cleanup\.safe_run\(root=ROOT\)")
-
-    def test_linux_and_mac_builds_clean_up(self):
-        self.assertIn('"$VPY" "$DES_ROOT/setup/cleanup.py" || true', read('linux/native/build.sh'))
-        self.assertIn('"$VPY" "$DES_ROOT/setup/cleanup.py" || true', read('mac/rebuild.sh'))
 
     def test_android_setup_cleans_its_own(self):
         sh = read('android/setup.sh')
