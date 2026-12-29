@@ -16,6 +16,8 @@
 #                     Default: port/pgo/android.profdata when it exists (DES_PGO=0: none)
 #   DES_PGO_GEN=1     an instrumented build that records a profile on the device (docs/ANDROID.md); use it
 #                     with its own DES_BUILD. Not for playing: it is slower
+#   DES_CPU_TUNE=<cpu>  the core the code is scheduled for (-mtune; default cortex-a73, the big cores of the
+#                     Galaxy A51's Exynos 9611). The instruction set stays plain ARMv8.0, so any arm64 device runs it
 #   DES_LIFT_OPT=0    build from the lifter's output as it is, not tools/lift_opt.py's rewrite of it (default: the
 #                     rewrite, as linux/native/build.sh; NOTES fix 240). A PGO profile made without it does not match
 #   DES_LIFT_OPT_PASSES=a,b,...  the rewrite's passes (default: all of them). Passed every time, so a build folder
@@ -32,7 +34,7 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 
 # No -march, no AVX2, no LTO. -ffp-contract=off: arm64 would fuse a multiply and an add the game does
 # separately (the lifted PPU code has it already; this covers the SPU code and the runtime too).
-flags="-ffp-contract=off"
+flags="-ffp-contract=off -mtune=${DES_CPU_TUNE:-cortex-a73} -gline-tables-only"
 lflags=
 [ -z "${DES_PGO:-}" ] && [ -f "$DES_ROOT/port/pgo/android.profdata" ] && DES_PGO=$DES_ROOT/port/pgo/android.profdata
 [ "${DES_PGO:-}" = 0 ] && DES_PGO=
