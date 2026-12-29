@@ -21,7 +21,7 @@ import progress                                                  # noqa: E402
 netcert.install()   # HTTPS on a fresh Windows: let Windows fetch missing root certificates (netcert.py)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = 'timboat/demons-souls-recomp'
+REPO = 'LissChenskie/DeS-engine-for-mobile'
 API = f'https://api.github.com/repos/{REPO}/releases/latest'
 VERSION = os.path.join(ROOT, 'VERSION')
 LAUNCHER_ASSET = 'DemonsSoulsLauncher-Windows.exe'   # the Tauri launcher, built by CI (release.yml)

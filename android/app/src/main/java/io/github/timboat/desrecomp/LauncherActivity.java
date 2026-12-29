@@ -1,6 +1,7 @@
 package io.github.timboat.desrecomp;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -125,6 +126,13 @@ public class LauncherActivity extends Activity {
         return m;
     }
 
+    /** Phones whose GPU cannot draw 720p in time: the Galaxy A51's Exynos 9611 (Mali-G72 MP3) and its class. */
+    static boolean midRange(Context c) {
+        ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
+        ((ActivityManager) c.getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);
+        return Build.HARDWARE.contains("9611") || Build.MODEL.startsWith("SM-A51") || m.totalMem < (7L << 30);
+    }
+
     final class Screen extends View {
         // Bone on near-black with one muted gold: the game's own menu colours, nothing brighter.
         static final int BG = 0xFF0A0B0D, INK = 0xFFD9D3C5, DIM = 0xFF8A857A, GOLD = 0xFFC9A961, LINE = 0xFF34322D,
@@ -140,6 +148,10 @@ public class LauncherActivity extends Activity {
         private final Typeface sans = Typeface.create("sans-serif-medium", Typeface.NORMAL);
         private final RectF playBtn = new RectF();
         private Bitmap art;
+        private Opt storage;          // where the game files are; null when they are in neither of the app's folders
+        private File card;
+        private int asked = -1;       // the storage choice waiting for its second tap
+        private volatile String moving, moveError;
         private int focus;            // a row of opts, or opts.size() = Play
         private float u = 40;         // a twentieth of the height, in pixels
 
@@ -188,10 +200,28 @@ public class LauncherActivity extends Activity {
                     new String[] { "120 Hz", "System" }, new String[] { "", "0" },
                     new String[] { "Asks for the screen's 120 Hz mode when it has one: a late frame is shown sooner.",
                             "Leaves the screen at the rate the system picks." }));
+            opts.add(2, new Opt("Resolution", "DES_RES_SCALE",
+                    new String[] { "720p", "540p", "480p", "360p" }, new String[] { "720p", "540p", "480p", "360p" },
+                    new String[] { "The console's own size. For fast phones.",
+                            "960x544-class picture: close to half the GPU work of 720p.",
+                            "For mid-range GPUs such as the Galaxy A51's Mali-G72.",
+                            "The least GPU work. Small text gets hard to read." }));
+            opts.get(2).sel = midRange(ctx) ? 1 : 0;
+            card = GameStorage.card(ctx);
+            if (haveGame && (gameDir.equals(GameStorage.phone(ctx)) || gameDir.equals(card))) {
+                storage = new Opt("Game files", "",
+                        new String[] { "Phone", "SD card" }, new String[] { "", "" },
+                        new String[] { "In the phone's own storage, the fastest place.",
+                                card == null ? "No SD card in this device."
+                                             : "On the SD card. Loading takes longer; use a fast card (A1 or better)." });
+                storage.sel = gameDir.equals(card) ? 1 : 0;
+                storage.off[1] = card == null;
+                opts.add(storage);
+            }
 
             Map<String, String> ini = readIni(new File(dir, "launcher.ini"));
             for (Opt o : opts) {
-                String v = ini.get(o.key);
+                String v = o == storage ? null : ini.get(o.key);
                 if (v == null) continue;
                 for (int i = 0; i < o.values.length; i++) if (o.values[i].equals(v) && !o.off[i]) o.sel = i;
             }
@@ -212,20 +242,54 @@ public class LauncherActivity extends Activity {
         private void save() {
             try (FileWriter w = new FileWriter(new File(dir, "launcher.ini"))) {
                 w.write("# Written by the app's first screen. des.ini beside it overrides these lines.\n");
-                for (Opt o : opts) if (!o.values[o.sel].isEmpty()) w.write(o.key + "=" + o.values[o.sel] + "\n");
+                for (Opt o : opts) if (o != storage && !o.values[o.sel].isEmpty()) w.write(o.key + "=" + o.values[o.sel] + "\n");
             } catch (Exception e) { /* the game then starts with its defaults */ }
         }
 
         private void choose(Opt o, int i) {
             if (i < 0 || i >= o.labels.length || o.off[i]) return;
+            if (o == storage) { moveGame(i); return; }
             o.sel = i;
             save();
+            invalidate();
+        }
+
+        private void moveGame(int i) {
+            if (moving != null || i == storage.sel) { asked = -1; invalidate(); return; }
+            if (asked != i) { asked = i; moveError = null; invalidate(); return; }
+            asked = -1;
+            moving = "Moving the game files ...";
+            final File phone = GameStorage.phone(getContext()), from = i == 1 ? phone : card, to = i == 1 ? card : phone;
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            new Thread(() -> {
+                String err = null;
+                final long[] shown = { -1 };
+                try {
+                    GameStorage.move(from, to, (done, total) -> {
+                        final long pct = total == 0 ? 100 : done * 100 / total;
+                        if (pct == shown[0]) return;
+                        shown[0] = pct;
+                        moving = "Moving the game files: " + pct + "% (" + GameStorage.mb(done) + " of " + GameStorage.mb(total)
+                                + " MB). Keep the app open.";
+                        postInvalidate();
+                    });
+                } catch (Exception e) { err = "The files were not moved: " + e.getMessage(); }
+                final String error = err;
+                runOnUiThread(() -> {
+                    moving = null;
+                    moveError = error;
+                    if (error == null) storage.sel = i;
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    invalidate();
+                });
+            }, "game-move").start();
             invalidate();
         }
 
         private void step(Opt o, int d) {
             int i = o.sel + d;
             while (i >= 0 && i < o.labels.length && o.off[i]) i += d;
+            if (o == storage && (i < 0 || i >= o.labels.length)) i = o.sel;
             choose(o, i);
         }
 
@@ -235,7 +299,7 @@ public class LauncherActivity extends Activity {
                         Uri.parse("package:" + getPackageName())));
                 return;
             }
-            if (!haveGame || !haveLib) return;
+            if (!haveGame || !haveLib || moving != null) return;
             save();
             play();
         }
@@ -352,14 +416,14 @@ public class LauncherActivity extends Activity {
 
             // Right: the settings, one row each; the focused one is marked and explained underneath.
             final float rx = W * 0.44f, rw = W - rx - 1.6f * u;
-            final float rowH = 2.05f * u, top = 2.2f * u, labelW = 6.3f * u;
+            final float rowH = Math.min(2.05f, 13.6f / opts.size()) * u, top = 1.6f * u, labelW = 6.0f * u;
             for (int r = 0; r < opts.size(); r++) {
                 Opt o = opts.get(r);
                 final float ry = top + r * rowH;
                 final boolean f = focus == r;
                 if (f) { p.setStyle(Paint.Style.FILL); p.setColor(GOLD); c.drawRect(rx - 0.5f * u, ry + 0.2f * u, rx - 0.38f * u, ry + 1.5f * u, p); }
                 text(c, o.title, rx, ry + 1.1f * u, 0.74f * u, f ? INK : DIM, sans, 0.02f);
-                final float cw = (rw - labelW) / 3f - 0.3f * u;
+                final float cw = (rw - labelW) / Math.max(3, o.labels.length) - 0.3f * u;
                 for (int i = 0; i < o.labels.length; i++) {
                     RectF b = o.chip[i];
                     b.set(rx + labelW + i * (cw + 0.3f * u), ry + 0.15f * u, rx + labelW + i * (cw + 0.3f * u) + cw, ry + 1.55f * u);
@@ -379,7 +443,14 @@ public class LauncherActivity extends Activity {
             c.drawRect(rx, hy - 0.55f * u, rx + rw, hy - 0.55f * u + Math.max(1f, u * 0.03f), p);
             if (focus < opts.size()) {
                 Opt o = opts.get(focus);
-                para(c, o.hints[o.sel], rx, hy + 0.5f * u, rw, 0.62f * u, INK);
+                String hint = o.hints[o.sel];
+                int color = INK;
+                if (o == storage) {
+                    if (moving != null) hint = moving;
+                    else if (asked >= 0) { hint = "Move the game files to the " + (asked == 1 ? "SD card" : "phone") + "? Tap it again to start. It takes some minutes; your saves stay where they are."; color = GOLD; }
+                    else if (moveError != null) { hint = moveError; color = WARN; }
+                }
+                para(c, hint, rx, hy + 0.5f * u, rw, 0.62f * u, color);
             } else {
                 StringBuilder s = new StringBuilder();
                 for (Opt o : opts) { if (s.length() > 0) s.append("  ·  "); s.append(o.title).append(": ").append(o.labels[o.sel]); }

@@ -1,10 +1,15 @@
 #!/bin/bash
 # Copies your game files (game/, from linux/native/build.sh game decrypt) to the phone over adb, into the
-# app's own external folder: /sdcard/Android/data/io.github.timboat.desrecomp/files/game (~8 GB; no
+# app's own external folder: /sdcard/Android/data/io.github.timboat.desrecomp/files/game (~3 GB, only what
+# the phone needs: tools/make_android_data.py; no
 # storage permission needed). Run it with the APK installed (android/build_apk.sh install). Files already
 # there and current are skipped (adb push --sync), so it can be run again after an interruption.
 #
-#   android/push_game.sh [game folder]       default: game/ beside this checkout's android/
+#   android/push_game.sh [game folder]       default: game_android/, made from game/ here (hard links).
+#                                            DES_FULL_DATA=1: game/ as it is, 8 GB
+#
+# To keep the game on an SD card, move it there on the app's first screen (Storage). Pushing again puts it back in the
+# phone's own storage.
 #
 # Also pushes linux/native/input.toml (the controller map) and, if present, android/des.ini (your
 # KEY=VALUE overrides of android_main.cpp's settings; not in git).
@@ -15,7 +20,6 @@ DES_ROOT=$(cd "$here/.." && pwd)
 ADB=${ADB:-$ANDROID_HOME/platform-tools/adb$DES_EXE}
 PKG=io.github.timboat.desrecomp${DES_APP_SUFFIX:-}     # DES_APP_SUFFIX=.name: build_apk.sh's id beside the usual app
 DST=/sdcard/Android/data/$PKG/files
-SRC=$(cd "${1:-$DES_ROOT/game}" && pwd)
 fail() { echo "ERROR: $*" >&2; exit 1; }
 # Git Bash / MSYS2 turn every argument that looks like a Unix path into a Windows one -- the phone's
 # /sdcard/... included. Keep them as written, and hand adb the PC side as a Windows path ourselves.
@@ -24,6 +28,17 @@ if [ "$DES_HOST_OS" = windows ]; then
   winp() { cygpath -m "$1"; }
 else
   winp() { printf '%s\n' "$1"; }
+fi
+if [ -n "${1:-}" ]; then SRC=$(cd "$1" && pwd)
+elif [ "${DES_FULL_DATA:-}" = 1 ]; then SRC=$DES_ROOT/game
+else
+  PY=${DES_PY:-}
+  for c in "$DES_ROOT/.venv/Scripts/python.exe" "$DES_ROOT/.venv/bin/python" "$(command -v python3 || command -v python || true)"; do
+    [ -z "$PY" ] && [ -x "$c" ] && PY=$c
+  done
+  [ -n "$PY" ] || fail "no Python to pick the phone's files (DES_FULL_DATA=1 copies all of game/)"
+  "$PY" "$(winp "$DES_ROOT/tools/make_android_data.py")" || fail "could not pick the phone's files"
+  SRC=$DES_ROOT/game_android
 fi
 [ -f "$SRC/PS3_GAME/USRDIR/EBOOT.elf" ] || fail "no $SRC/PS3_GAME/USRDIR/EBOOT.elf (the game and decrypt steps: $DES_LIFT_HINT)"
 "$ADB" get-state >/dev/null 2>&1 || fail "no device (adb devices; accept the USB debugging prompt on the phone)"
@@ -38,7 +53,7 @@ if "$ADB" shell "[ -f '$DST/game/.desrecomp_pushed' ] && [ ! -e '$STAGE/PS3_GAME
   STAGE=$DST/game
 fi
 
-echo "copying $SRC -> $STAGE (about 8 GB: 5-15 minutes over USB 3)"
+echo "copying $SRC -> $STAGE ($(du -sh "$SRC" | cut -f1))"
 # --sync: only files that are newer here than on the phone, so a second run continues an interrupted one.
 # Each entry of the folder on its own: Windows adb turns "folder/." into "./" path parts on the phone.
 for _e in "$SRC"/* "$SRC"/.[!.]*; do

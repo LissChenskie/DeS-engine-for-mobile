@@ -1,7 +1,11 @@
 package io.github.timboat.desrecomp;
 
 import android.os.Bundle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.util.Log;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 
@@ -47,13 +51,24 @@ public class DeSActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         sStarted = true;
+        try { Os.setenv("DES_GAME_DIR", GameLibrary.gameDir(this).getPath(), true); }   // android_main.cpp
+        catch (ErrnoException e) { Log.e("DeS", "DES_GAME_DIR", e); }
         super.onCreate(savedInstanceState);
         // A game: the screen stays on while it is in front (no lock in the middle of a fight or a test run).
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (mLayout != null && !mBrokenLibraries)
-            mLayout.addView(new TouchControls(this),
+            mLayout.addView(mTouch = new TouchControls(this),
                     new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         applyDisplayRate();
+    }
+
+    private TouchControls mTouch;
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && e.getAction() == KeyEvent.ACTION_DOWN
+                && mTouch != null && mTouch.closeEditor()) return true;
+        return super.dispatchKeyEvent(e);
     }
 
     /** The display mode of 120 Hz (same resolution) for this window only, when the panel has one: a 30 fps game

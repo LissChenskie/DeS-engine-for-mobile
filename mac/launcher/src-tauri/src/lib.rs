@@ -55,7 +55,7 @@ const ELF_REL: &str = "game/PS3_GAME/USRDIR/EBOOT.elf";
 // The build folder, the game, the play / install / rebuild scripts: per system, see platform.rs.
 /// The repository "Install the game" clones when there is no checkout yet: the port's own repository,
 /// where the macOS build is merged (DES_SOURCES_URL / DES_SOURCES_BRANCH override both).
-const SOURCES_URL: &str = "https://github.com/timboat/demons-souls-recomp.git";
+const SOURCES_URL: &str = "https://github.com/LissChenskie/DeS-engine-for-mobile.git";
 const SOURCES_BRANCH: &str = "main";
 
 // ---------------------------------------------------------------------------
@@ -2869,6 +2869,7 @@ const URL_ALLOWED: &[&str] = &[
     "https://brew.sh/",
     "https://github.com/erikomis/demons-souls-recomp",
     "https://github.com/timboat/demons-souls-recomp",
+    "https://github.com/LissChenskie/DeS-engine-for-mobile",
     "https://github.com/sp00nznet/ps3recomp",
     "http://redump.org/disc/16199/",
     "https://rpcs3.net",

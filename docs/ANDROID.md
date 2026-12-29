@@ -10,6 +10,20 @@ on a Linux PC or a Mac with the NDK; the APK is made from your own disc and stay
 tutorial (once its pipeline cache is warm: see Performance), and on an AYN Thor Max (Adreno 740) at 30 fps with its
 built-in controls.
 
+## Galaxy A51 (Exynos 9611): not run yet
+
+The target of this fork: 4x Cortex-A73 at 2.3 GHz + 4x Cortex-A53, Mali-G72 MP3, Vulkan 1.1. **Nothing here has been
+measured on that phone.** The measurements below put the game at 2.9-3.2 cores of a Snapdragon 8 Gen 2 for 30 fps, so the
+CPU is expected to be the limit.
+
+- **DXT textures:** Mali samples no BC format, and the renderer left such textures out. They are now rewritten block by
+  block as ASTC 4x4 when they are uploaded (`libs/video/rsx_bc_astc.h`). Checked on a PC against an independent ASTC decoder
+  with 65,536 random blocks a case: opaque DXT1 is at most 1.7 of 255 off, its transparent texels are exact; DXT3 and DXT5
+  with varying alpha keep 4 alpha levels a block (mean error 10-17 of 255 on random blocks, 1.6 on a narrow range).
+- **Clip planes** are ignored on a GPU without `shaderClipDistance`.
+- **Code scheduling:** `-mtune=cortex-a73` (`DES_CPU_TUNE`). The instruction set is still plain ARMv8.0.
+- **Resolution:** 540p is preselected on phones of this class (first screen, Resolution).
+
 ## AYN Thor Max (2026-12-09)
 
 Snapdragon 8 Gen 2, Adreno 740, Android 13 (API 33), 16 GB, 4 KB pages, a fan. Qualcomm Vulkan driver 676.53
@@ -201,7 +215,9 @@ row; touch works on every choice.
 | Anti-aliasing | Off, FXAA, SMAA | `PS3_AA` |
 | Sharpen | Off, Light, Strong | `PS3_SHARPEN` 0.3 / 0.6 |
 | Texture filtering | Game's, 4x, 16x | `PS3_ANISO` |
+| Resolution | 720p, 540p, 480p, 360p | `DES_RES_SCALE` |
 | Screen | 120 Hz, System | `DES_DISPLAY_HZ=0` for System |
+| Game files | Phone, SD card | moves them (tap twice); saves stay on the phone. Not tested on a device |
 
 The choices are kept in `files/launcher.ini` (KEY=VALUE lines; a default writes no line). `android_main.cpp`
 applies it first and `files/des.ini` after it, so a des.ini still decides everything it names; the screen says
@@ -210,7 +226,7 @@ side stays loaded), so while it runs the app's icon goes straight back to it: to
 from the recent-apps list and open it again. `adb shell am start -n io.github.timboat.desrecomp/.DeSActivity`
 starts the game without the screen, with the choices last saved.
 
-Not on it: an internal resolution below the screen's (the Vulkan renderer has no such scale yet), the colour
+Not on it: the colour
 grades and film effects of the desktop launchers (they work when set in des.ini: `PS3_VIBRANCE`, `PS3_LUT_PRESET`,
 ...), co-op.
 
@@ -309,7 +325,7 @@ is used as it is and never cleaned up. At the end `setup/cleanup.py --android` d
 (sdkmanager, the SDL2 / glslang sources, Gradle's zip, the APK's build files) and keeps the NDK, the JDK, Gradle and
 `port/build_android`, so the rebuild after an update needs no download (`DS_KEEP_SETUP_TOOLS=1` keeps it all). Then SDL2 + glslang, the game's code (compile jobs
 chosen by the computer's memory, about one per 2.5 GB), the APK, and with a device connected the install, the
-game files (8 GB) and boss rush's files. Without a device it stops after the APK and says how to switch on USB
+game files (about 3 GB) and boss rush's files. Without a device it stops after the APK and says how to switch on USB
 debugging; run it again with the device plugged in. `--yes`, `--no-device`, `--no-bossrush`; `--help` lists them.
 
 The APK it builds holds code made from your own disc. It is for your own devices; there is no download of it
@@ -334,7 +350,7 @@ another place; android/env.sh) with cmdline-tools, `ndk;28.2.13676358`,
 android/build_deps.sh          # SDL2 2.30.12 + glslang 15.4.0 for arm64 -> deps/android/prefix-arm64
 android/build_so.sh            # the game -> port/build_android/libmain.so
 android/build_apk.sh install   # the APK (debug-signed), adb install on the connected phone
-android/push_game.sh           # game/ -> /sdcard/Android/data/io.github.timboat.desrecomp/files/game
+android/push_game.sh           # what the phone needs of game/ (2.7 GB: no films, no unpacked twins of .dcx files)
 ```
 
 `android/env.sh` holds what differs between systems (the SDK's place, the NDK's host tools, the JDK on
@@ -383,12 +399,12 @@ M0, measured on a Ryzen 7 5800X (16 threads, 32 GB), NDK r28c, `CMAKE_BUILD_TYPE
 
 - **A controller** (Bluetooth or USB): SDL's game controller, on the game's pad port 0. Tested: an Xbox
   Series X pad over Bluetooth on the Pixel (no rumble: Android gives SDL none for it there).
-- **Touch** (`android/app/src/main/java/io/github/timboat/desrecomp/TouchControls.java`), drawn over the
-  game while no controller is connected: a floating left stick (a thumb anywhere in the lower left), the
-  camera (a drag anywhere on the right half that is not a button), ✕ ○ □ △ and R3 (lock on) at the lower
-  right, L1 / L2 and R1 / R2 in the top corners, a D-pad on the left, SELECT / START at the top. Its state
-  goes to cellPad's port 0 (`ps3_pad_touch_set`, merged after the keyboard as the keyboard is with a pad),
-  so touch, a controller and a keyboard can be used together. Tested on the Pixel.
+- **Touch** (`TouchControls.java`, `RunStick.java`), drawn over the game while no controller is connected. The left stick
+  appears under the thumb; pulled well past its ring it holds circle and the character runs (the outer ring shows where).
+  A tap on circle while running rolls. The right half turns the camera, also from a finger that holds an attack button.
+  **EDIT** (top centre) opens the layout editor: drag buttons, drag the stick zone's edges, `-` / `+` for the size of the
+  chosen control, opacity, camera speed, run on / off, reset, cancel, done. State goes to cellPad's port 0
+  (`ps3_pad_touch_set`), so touch, a controller and a keyboard work together. This layout has not been tried on a device.
 - **Keys** (a keyboard, or adb): `input.toml`'s layout; `adb shell input keyevent --longpress KEYCODE_ENTER`
   is START (a plain keyevent is down and up within one event pump: the game never sees it).
 
@@ -453,4 +469,3 @@ adb shell cat /sdcard/Android/data/io.github.timboat.desrecomp/files/logs/last_r
 - The compositor rotates every frame (preTransform IDENTITY); pre-rotating in the backend would save that.
 - After SDL_main returns, the app's process stays (SDLActivity); `adb shell am force-stop` before a new run.
   For the same reason the first screen cannot restart the game with new choices: the app has to be closed.
-- No internal resolution below the screen's (a "480p" choice): the Vulkan backend renders at the surface's size.

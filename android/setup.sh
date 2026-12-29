@@ -11,7 +11,7 @@
 #      an hour, by the computer)
 #   4. the APK                                                     (android/build_apk.sh)
 #   5. with a device connected by USB (USB debugging on): the app installed, your game files copied over
-#      (8 GB) and boss rush's files                                (android/push_game.sh, push_bossrush.sh)
+#      (about 3 GB) and boss rush's files                                (android/push_game.sh, push_bossrush.sh)
 #
 # Safe to run again: finished steps are skipped, an interrupted copy continues. Without a device steps 1-4
 # still run; plug it in and run this again for step 5. Double-click starters: ANDROID.bat (Windows),
@@ -342,15 +342,16 @@ if ! out=$("$ADB" install -r "$(winp "$APK")" 2>&1); then
       failc android_other_key "the device has this app from another computer's build (each computer signs with its own key).
        To keep the saves on the device, copy them off first (docs/ANDROID.md, Run), then remove the app
        (\"$ADB\" uninstall $PKG -- that deletes its game files and saves on the device) and run this again." ;;
-    *INSTALL_FAILED_INSUFFICIENT_STORAGE*) failc android_storage "the device is out of space: the app needs 0.4 GB and the game files 8 GB" ;;
+    *INSTALL_FAILED_INSUFFICIENT_STORAGE*) failc android_storage "the device is out of space: the app needs 0.4 GB and the game files 3 GB" ;;
     *) failc android_install "the app could not be installed (the lines above say why)" ;;
   esac
 fi
 ds_step install done
 # The app's own folder exists once it has been installed; the game files go there.
 ds_step copy start
-ds_copy_watch_start copy "$DES_ROOT/game"
-"$here/push_game.sh" || failc android_copy "the game files were not copied (see the lines above). Run this again to continue."
+"$PY" "$(winp "$DES_ROOT/tools/make_android_data.py")" || fail "could not pick the files the phone needs"
+ds_copy_watch_start copy "$DES_ROOT/game_android"
+DES_PY="$PY" "$here/push_game.sh" || failc android_copy "the game files were not copied (see the lines above). Run this again to continue."
 ds_copy_watch_stop
 ds_step copy done
 if [ -n "$BOSSRUSH" ]; then

@@ -8,6 +8,7 @@
 //
 //   files/game/PS3_GAME/USRDIR/EBOOT.elf   the game, from your own disc (linux/native/build.sh game decrypt);
 //                                          else /sdcard/DemonsSoulsRecomp/game (android/termux_build.sh)
+//                                          or the app's folder on an SD card (GameStorage.java)
 //   files/hdd0 hdd1 gamedata no_flash      the console's drives and the saves (made here when missing)
 //   files/logs/last_run_out.txt, last_run_err.txt   stdout / stderr of the run (the previous run: *_prev.txt)
 //   files/launcher.ini                     the first screen's choices (LauncherActivity), KEY=VALUE lines
@@ -303,6 +304,7 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     // The game files: the app's own folder (adb push), else the ones termux_build.sh made on the device (the
     // shell APK, with "All files access").
     std::string G = F + "/game";
+    if (const char* d = getenv("DES_GAME_DIR"); d && exists(std::string(d) + "/PS3_GAME/USRDIR/EBOOT.elf")) G = d;   // DeSActivity: may be an SD card
     if (!exists(G + "/PS3_GAME/USRDIR/EBOOT.elf"))
         if (FILE* f = fopen("/sdcard/DemonsSoulsRecomp/game/PS3_GAME/USRDIR/EBOOT.elf", "rb")) {   // not stat: that
             fclose(f);                                                  // succeeds without the access too

@@ -31,12 +31,14 @@ final class GameLibrary {
         return new File(Environment.getExternalStorageDirectory(), "DemonsSoulsRecomp/lib");
     }
 
-    /** The game files: the app's own folder (adb push), else the ones android/termux_build.sh put in shared
+    /** The game files: the app's own folder (adb push), its folder on an SD card (GameStorage), else the ones android/termux_build.sh put in shared
      *  storage (android_main.cpp looks in the same order). */
     static File gameDir(Context c) {
         final String eboot = "PS3_GAME/USRDIR/EBOOT.elf";
         File own = new File(c.getExternalFilesDir(null), "game");
         if (new File(own, eboot).isFile()) return own;
+        File card = GameStorage.card(c);
+        if (GameStorage.has(card)) return card;
         File shared = new File(Environment.getExternalStorageDirectory(), "DemonsSoulsRecomp/game");
         // Without "All files access" Android still says such a file is there, but the game could not read it.
         return canReadShared() && new File(shared, eboot).isFile() ? shared : own;
