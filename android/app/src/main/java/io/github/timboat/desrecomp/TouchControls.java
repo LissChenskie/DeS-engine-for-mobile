@@ -432,7 +432,10 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             c.drawCircle(bx, by, R * RunStick.RUN_ON, line);
         }
         fill.setColor(ls.running ? 0xB0C9A961 : white(on ? 0x90 : 0x28));
-        c.drawCircle(on ? ls.x : bx, on ? ls.y : by, 0.45f * R, fill);
+        // the knob goes with the thumb, but not out of the outer ring
+        final float dx = on ? ls.x - bx : 0f, dy = on ? ls.y - by : 0f, max = R * (runOn ? RunStick.RUN_ON : 1f);
+        final float k = Math.min(1f, max / Math.max(1f, (float) Math.hypot(dx, dy)));
+        c.drawCircle(bx + dx * k, by + dy * k, 0.45f * R, fill);
     }
 
     // ---- hidden while a real controller is connected ----

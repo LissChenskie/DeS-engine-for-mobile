@@ -43,11 +43,13 @@ public class RunStickTest {
 
         s.grab(1, 0, 0);
         s.drag(1000, 0, 100, true, 4000);
-        ok(Math.abs(s.x - s.ox - 190) < 0.01, "the base trails a far thumb");
+        ok(s.ox == 0 && s.oy == 0 && s.running, "the base stays where the thumb landed");
+        s.drag(-150, 0, 100, true, 4010);
+        ok(s.ox == 0 && s.ax < 5, "and the other side turns round");
         s.cancel();
         s.grab(1, 0, 0);
         s.drag(1000, 0, 100, false, 5000);
-        ok(!s.running && s.ax == 255 && Math.abs(s.x - s.ox - 100) < 0.01, "run switched off");
+        ok(!s.running && s.ax == 255 && s.ox == 0, "run switched off");
         System.out.println(n + " checks passed");
     }
 }

@@ -2,7 +2,7 @@ package io.github.timboat.desrecomp;
 
 /**
  * The floating movement stick (no Android classes: android/tests/RunStickTest.java runs it on a PC). It is centred
- * where the thumb lands. Inside the ring the tilt is walking speed; the thumb pulled well past the ring holds the
+ * where the thumb lands and stays there until the thumb lifts. Inside the ring the tilt is walking speed; the thumb pulled well past the ring holds the
  * run button (circle) until it comes back near the ring.
  *
  * In the game a short press of circle is a roll and a held one is a run, so a run is held for at least RUN_MIN_MS
@@ -10,7 +10,7 @@ package io.github.timboat.desrecomp;
  * press, let go: a roll, however quick the tap was.
  */
 final class RunStick {
-    static final float DEAD = 0.10f, RUN_ON = 1.45f, RUN_OFF = 1.15f, FOLLOW = 1.9f;
+    static final float DEAD = 0.10f, RUN_ON = 1.45f, RUN_OFF = 1.15f;
     static final long RUN_MIN_MS = 450, GAP_MS = 70, TAP_MS = 100, ROLL_MS = GAP_MS + TAP_MS + GAP_MS;
 
     int pointer = -1;
@@ -32,11 +32,6 @@ final class RunStick {
         y = py;
         float dx = (px - ox) / radius, dy = (py - oy) / radius;
         final float len = (float) Math.hypot(dx, dy);
-        final float follow = runEnabled ? FOLLOW : 1f;
-        if (len > follow) {      // the base trails the thumb, so turning round stays quick
-            ox = px - dx / len * follow * radius;
-            oy = py - dy / len * follow * radius;
-        }
         if (len > 1f) { dx /= len; dy /= len; }
         final float tilt = Math.min(1f, len);
         final float out = tilt <= DEAD ? 0f : (tilt - DEAD) / (1f - DEAD) / tilt;
