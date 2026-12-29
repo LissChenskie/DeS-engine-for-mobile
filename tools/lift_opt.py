@@ -14,6 +14,11 @@ Passes (all on by default; --passes a,b,c picks):
          the per-function memory-model snapshot, range compare, poll-word compare, watch globals and
          SPU-reservation bitmap the lifter emits (ppu_recomp.h's ppu_mm). The out-of-line accessors
          still handle every access the table turns away, so behaviour is the same.
+  direct guest loads are plain loads: the whole 4 GB guest space is mapped (boot_main.cpp), so only the load of
+         the gcm ref-poll word needs the table. That word is the control register's pointer + 8 (or an address
+         computed some other way): those loads become vm_read32_ref. Stores keep the test (SPU reservations). Needs
+         the mem pass; the read diagnostics (PPU_RWATCH and its like) see nothing in such a build. The idea is from
+         demons-souls-nx (MIT), DESNX_VM_DIRECT.
   so     XER.SO is never set in this code (no mtxer, no overflow-enabled op), so the `| (xer >> 31 & 1)`
          term of every compare's CR value is dropped.
   cs     the `vm_write64(r1+off, rN)` register-save stores the lifter's callee-saved pass (`_cs_N`
@@ -31,6 +36,7 @@ Passes (all on by default; --passes a,b,c picks):
          writes VSCR (no mtvscr; the saturating ops only OR in SAT, through a pointer; contexts start at 0), so
          the value is the constant 0 and the denormal-flush selects fold away. Dropped for the whole tree when
          any chunk has a `ctx->vscr =`.
+  neon   word-by-word vector moves, splats, selects and bitwise ops become the whole-vector helpers of ppu_vmx.h
   vbyte  (NOTES fix 240) the lifter's byte loops for vperm, lvlx, lvrx, lvsl, vadduwm and vadduhm become helpers:
          a NEON table lookup / vector add on arm64, the same loops elsewhere. Bit-identical (tbl gives 0 for an
          index >= 16, as the loops' zero fill; lvrx at a 16-byte-aligned address still loads nothing).
@@ -46,7 +52,7 @@ Passes (all on by default; --passes a,b,c picks):
          ever clear it -- so DRAIN_TRAMPOLINE becomes nothing in those builds. The runtime's own drain loops (thread
          entry, ps3_indirect_call, ppu_drain_slow) stay. Needs the drain pass.
 
-usage: lift_opt.py <src_dir> <dst_dir> [--passes drain,mem,so,cs,cr,noalias,vscr,vbyte,nan,tail] [-j N]
+usage: lift_opt.py <src_dir> <dst_dir> [--passes drain,mem,direct,so,cs,cr,noalias,vscr,vbyte,neon,nan,tail] [-j N]
 """
 import argparse
 import glob
@@ -55,7 +61,7 @@ import re
 import sys
 from multiprocessing import Pool
 
-ALL_PASSES = ('drain', 'mem', 'so', 'cs', 'cr', 'noalias', 'vscr', 'vbyte', 'nan', 'tail')
+ALL_PASSES = ('drain', 'mem', 'direct', 'so', 'cs', 'cr', 'noalias', 'vscr', 'vbyte', 'neon', 'nan', 'tail')
 
 # ---------------------------------------------------------------------------------------------
 # ppu_recomp.h: the memory model
@@ -88,6 +94,9 @@ static inline ppu_mm ppu_mm_take(void)
 static inline int vm_mm_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
 {
     (void)m; (void)n;
+#if PPU_VM_DIRECT
+    (void)ea; return 1;
+#endif
     return !(ppu_pgcls[ea >> 12] & 1u);
 }
 static inline int vm_mm_st_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
@@ -112,6 +121,14 @@ static inline uint32_t vm_read32_mm(const ppu_mm* m, uint64_t a)
 {
     const uint32_t ea = (uint32_t)a;
     if (__builtin_expect(vm_mm_ok(m, ea, 4), 1))
+        return __builtin_bswap32(__atomic_load_n((const uint32_t*)(m->vb + ea), __ATOMIC_RELAXED));
+    return vm_read32(a);
+}
+/* The load that may be the gcm ref-poll word's: with the test in every build. */
+static inline uint32_t vm_read32_ref_mm(const ppu_mm* m, uint64_t a)
+{
+    const uint32_t ea = (uint32_t)a;
+    if (__builtin_expect(!(ppu_pgcls[ea >> 12] & 1u), 1))
         return __builtin_bswap32(__atomic_load_n((const uint32_t*)(m->vb + ea), __ATOMIC_RELAXED));
     return vm_read32(a);
 }
@@ -167,12 +184,12 @@ static inline void vm_raw_st16_mm(const ppu_mm* m, uint64_t ea, const void* src)
 '''
 
 
-def opt_header(text):
+def opt_header(text, direct=False):
     a = text.find(MEM_START)
     b = text.find(MEM_END)
     if a < 0 or b < 0 or b < a:
         raise SystemExit('lift_opt: ppu_recomp.h has no ppu_mm block to replace (lifter output changed?)')
-    return text[:a] + MEM_V2 + text[b:]
+    return text[:a] + ('#define PPU_VM_DIRECT %d\n' % direct) + MEM_V2 + text[b:]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -863,6 +880,9 @@ def _entry_exposed(lines):
 
 
 RAW_ANCHOR = '#define vm_write64(a, v) vm_write64_mm(&_mm, a, v)\n#endif\n'
+REF_MACRO = '#define vm_read32_ref(a) vm_read32_ref_mm(&_mm, a)\n'
+# a load at a constant offset other than 8 is not the ref-poll word's
+RD32_REF = re.compile(r'\bvm_read32\((?!ctx->gpr\[\d+\] \+ (?!0x0*8\)|8\))-?(?:0x[0-9A-Fa-f]+|\d+)\))')
 RAW_MACROS = '#define vm_raw_ld16(d, e) vm_raw_ld16_mm(&_mm, d, e)\n#define vm_raw_st16(e, s) vm_raw_st16_mm(&_mm, e, s)\n'
 SO_TERM = ' | ((ctx->xer >> 31) & 1u)'
 
@@ -957,6 +977,55 @@ VBYTE_RES = [
      r'ppu_vadduhm_x(&ctx->vr[\3], &ctx->vr[\1], &ctx->vr[\2]);'),
 ]
 
+# neon: the lifter's word-by-word vector moves and bitwise ops -> the whole-vector helpers at the end of ppu_vmx.h.
+# Matched on the exact text the lifter writes, with one register per operand; anything else is left as it is.
+def _neon_form(text):
+    """A regular expression for one line of lifter output; $d, $a, $b, $c stand for the vector register operands."""
+    rx = re.escape(text)
+    for k in 'dabc':
+        rx = rx.replace(re.escape('$' + k), r'&ctx->vr\[(?P<%s>\d+)\]' % k)
+    return rx
+
+
+def _neon_ptrs(names, sp):
+    e = ' = ' if sp else '='
+    return ' '.join('uint64_t* %s%s(uint64_t*)$%s;' % (n, e, n) for n in names)
+
+
+def _neon_call(name, regs):
+    return '%s(%s);' % (name, ', '.join(r'&ctx->vr[\g<%s>]' % k for k in regs))
+
+
+NEON_RES = [
+    (re.compile(_neon_form('{ uint8_t tmp[32]; memcpy(tmp, $a, 16); memcpy(tmp+16, $b, 16); memcpy($d, tmp + ') + r'(?P<n>\d|1[0-5])'
+                + re.escape(', 16); }')),
+     r'VMX_X_SLDOI(&ctx->vr[\g<d>], &ctx->vr[\g<a>], &ctx->vr[\g<b>], \g<n>);'),
+    (re.compile(r'\{ uint32_t\* d = \(uint32_t\*\)&ctx->vr\[(?P<d>\d+)\]; uint32_t val = \(\(uint32_t\*\)&ctx->vr\[(?P<b>\d+)\]\)\[(?P<n>[0-3])\]; '
+                + re.escape('d[0] = d[1] = d[2] = d[3] = val; }')),
+     r'VMX_X_SPLTW(&ctx->vr[\g<d>], &ctx->vr[\g<b>], \g<n>);'),
+    (re.compile(re.escape('{ uint32_t v[4]; for(int i=0;i<4;i++) v[i]=(uint32_t)(int32_t)') + r'(?P<n>-?\d+)'
+                + _neon_form('; ppu_vstu4($d,v); }')),
+     r'vmx_x_spltisw(&ctx->vr[\g<d>], \g<n>);'),
+    (re.compile(_neon_form('{ ' + _neon_ptrs('dabc', 0) + ' d[0]=(a[0]&~c[0])|(b[0]&c[0]); d[1]=(a[1]&~c[1])|(b[1]&c[1]); }')),
+     _neon_call('vmx_x_sel', 'dabc')),
+    (re.compile(_neon_form('{ ' + _neon_ptrs('dab', 1) + ' d[0] = a[0] ^ b[0]; d[1] = a[1] ^ b[1]; }')), _neon_call('vmx_x_xor', 'dab')),
+    (re.compile(_neon_form('{ ' + _neon_ptrs('dab', 1) + ' d[0] = a[0] | b[0]; d[1] = a[1] | b[1]; }')), _neon_call('vmx_x_or', 'dab')),
+    (re.compile(_neon_form('{ ' + _neon_ptrs('dab', 0) + ' for(int i=0;i<2;i++) d[i]=a[i]&b[i]; }')), _neon_call('vmx_x_and', 'dab')),
+    (re.compile(_neon_form('{ ' + _neon_ptrs('dab', 0) + ' d[0]=a[0]&~b[0]; d[1]=a[1]&~b[1]; }')), _neon_call('vmx_x_andc', 'dab')),
+    (re.compile(_neon_form('{ ' + _neon_ptrs('dab', 0) + ' d[0]=~(a[0]|b[0]); d[1]=~(a[1]|b[1]); }')), _neon_call('vmx_x_nor', 'dab')),
+] + [
+    (re.compile(_neon_form('{ ' + _neon_ptrs('dab', 0).replace('uint64_t', 'uint32_t')
+                           + ' uint32_t t[4]; t[0]=a[%d]; t[1]=b[%d]; t[2]=a[%d]; t[3]=b[%d]; memcpy(d, t, 16); }' % w)), _neon_call(f, 'dab'))
+    for f, w in (('vmx_x_mrghw', (0, 0, 1, 1)), ('vmx_x_mrglw', (2, 2, 3, 3)))
+]
+
+
+def opt_neon(text):
+    for rx, rep in NEON_RES:
+        text = rx.sub(rep, text)
+    return text
+
+
 NAN_BIN_OLD = '''static inline double ppu_fp_bin(double a, double b, double r)
 {
     if (a != a) return ppu_fp_quiet(a);
@@ -1027,6 +1096,10 @@ def opt_chunk(text, passes, exposed=frozenset()):
             text = text[:m.start()] + DRAIN_NEW % toc + text[m.end():]
     if 'mem' in passes and RAW_ANCHOR in text and RAW_MACROS not in text:
         text = text.replace(RAW_ANCHOR, RAW_ANCHOR + RAW_MACROS, 1)
+        if 'direct' in passes:
+            k = text.index(RAW_MACROS) + len(RAW_MACROS)
+            body = RD32_REF.sub('vm_read32_ref(', text[k:])
+            text = text[:k] + REF_MACRO + body
     if 'so' in passes and SO_TERM in text:
         text = text.replace(SO_TERM, '')
     if 'cs' in passes or 'cr' in passes or 'noalias' in passes or 'tail' in passes:
@@ -1035,6 +1108,8 @@ def opt_chunk(text, passes, exposed=frozenset()):
         text = opt_vscr(text)
     if 'vbyte' in passes:
         text = opt_vbyte(text)
+    if 'neon' in passes:
+        text = opt_neon(text)
     if 'nan' in passes:
         text = opt_nan(text)
     if 'tail' in passes and 'PPU_TAIL' in text:
@@ -1099,7 +1174,7 @@ def do_file(args):
     name = os.path.basename(src)
     if name == 'ppu_recomp.h':
         if 'mem' in passes:
-            text = opt_header(text)
+            text = opt_header(text, 'direct' in passes)
     elif is_chunk(name):
         text = opt_chunk(text, passes, exposed)
         if 'tail' in passes:

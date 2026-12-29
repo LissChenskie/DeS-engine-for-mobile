@@ -45,6 +45,13 @@ extern "C" void ps3_pad_touch_set(uint32_t buttons, uint32_t sticks);   // cellP
 
 // The on-screen controls (TouchControls.java) hand their state over here on every change: the PS3 button
 // mask (CELL_PAD_CTRL_*) and the two sticks packed lx | ly << 8 | rx << 16 | ry << 24 (128 = centre).
+// FpsView.java: frames shown so far, -1 = DES_SHOW_FPS=0
+extern "C" __attribute__((visibility("default"))) JNIEXPORT jlong JNICALL
+Java_io_github_timboat_desrecomp_FpsView_frames(JNIEnv*, jclass) {
+    const char* e = getenv("DES_SHOW_FPS");
+    return e && *e == '0' ? -1 : (jlong)ppu_boot_frames_presented();
+}
+
 extern "C" __attribute__((visibility("default"))) JNIEXPORT void JNICALL
 Java_io_github_timboat_desrecomp_TouchControls_nativeTouchPad(JNIEnv*, jclass, jint buttons, jint sticks) {
     ps3_pad_touch_set((uint32_t)buttons, (uint32_t)sticks);
@@ -407,6 +414,16 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
             }
         }
     }
+    // 30 fps on a phone that does not always make it. The console's loop waits for whole 60 Hz ticks, answers a late
+    // frame with one without its 3D scene, and moves the game 1/30 s a frame whatever the frame took: the Galaxy A51
+    // showed 7 pictures a second at half game speed. Instead: ticks at 240 Hz, 8 to a frame (still at most 30 fps, a
+    // late frame waits 4 ms, not 17), every frame drawn, and a step as long as the frame, down to 12 fps.
+    // DES_VARIABLE_STEP=0: as on the console.
+    { const char* f = getenv("DES_FPS"); const char* v = getenv("DES_VARIABLE_STEP");
+      if (f && !strcmp(f, "30") && !(v && *v == '0')) {
+          def("DES_60FPS", "1"); def("DES_MAX_FPS", "30"); def("PS3_VBLANK_HZ", "240"); def("DES_FRAME_INTERVAL", "8");
+      }
+      if (!(v && *v == '0')) { def("DES_MIN_FPS", "12"); def("DES_FRAME_SKIP", "0"); } }
     if (getenv("PS3RECOMP_SPIRV_CACHE")) mkdirs(getenv("PS3RECOMP_SPIRV_CACHE"));
     // Landscape only. The backend's window is resizable, and SDL then asks Android for any orientation
     // (SCREEN_ORIENTATION_FULL_USER), which overrides the manifest's sensorLandscape: the Pixel showed the

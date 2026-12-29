@@ -62,6 +62,10 @@ What is being worked on now. No dates: things ship when they work.
 - **One launcher across all platforms:** the same launcher on Windows, Linux and macOS.
 - **Sensible suggestions:** good ideas from players get added. Open an issue with yours.
 
+- **[demons-souls-nx](https://github.com/liartes/demons-souls-nx)** (liartes, MIT), the Switch port of the same
+  recompiled game: ideas for the ARM build, such as guest loads without a range test (`lift_opt.py`, pass `direct`)
+  and the number of Havok's SPU tasks (`DES_HAVOK_TASKS`).
+
 ## Documentation
 
 - [README](../README.md): setup, controls and options

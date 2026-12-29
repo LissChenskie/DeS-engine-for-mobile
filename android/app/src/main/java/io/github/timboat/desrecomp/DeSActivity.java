@@ -59,6 +59,9 @@ public class DeSActivity extends SDLActivity {
         if (mLayout != null && !mBrokenLibraries)
             mLayout.addView(mTouch = new TouchControls(this),
                     new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (mLayout != null)
+            mLayout.addView(new FpsView(this), new ViewGroup.LayoutParams(
+                    Math.round(90 * getResources().getDisplayMetrics().density), Math.round(26 * getResources().getDisplayMetrics().density)));
         applyDisplayRate();
     }
 

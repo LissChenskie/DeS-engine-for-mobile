@@ -15,23 +15,23 @@ public class RunStickTest {
         ok(s.ax > 170 && s.ax < 200 && !s.running, "half tilt walks: " + s.ax);
         s.drag(300, 500, 100, true, 20);
         ok(s.ax == 255 && !s.running, "the ring's edge is full tilt, no run");
-        s.drag(340, 500, 100, true, 30);
+        s.drag(480, 500, 100, true, 30);
         ok(!s.running, "a little past the ring: no run yet");
-        s.drag(350, 500, 100, true, 40);
+        s.drag(495, 500, 100, true, 40);
         ok(s.running && s.circle(false, 40), "well past it: run");
-        s.drag(330, 500, 100, true, 1000);
+        s.drag(440, 500, 100, true, 1000);
         ok(s.running, "keeps running on the way back");
-        s.drag(300, 500, 100, true, 1010);
+        s.drag(420, 500, 100, true, 1010);
         ok(!s.running && !s.circle(false, 1010), "back at the ring: walk");
 
-        s.drag(350, 500, 100, true, 2000);
+        s.drag(495, 500, 100, true, 2000);
         s.release(2100);
         ok(s.ax == 128 && s.circle(false, 2100), "a quick flick must not turn into a roll");
         ok(s.nextChange(2100) == 350, "wakes up when the hold is over");
         ok(!s.circle(false, 2450), "and lets go by itself");
 
         s.grab(1, 0, 0);
-        s.drag(170, 0, 100, true, 3000);
+        s.drag(300, 0, 100, true, 3000);
         ok(s.circle(false, 3100), "running");
         ok(!s.circle(true, 3200), "circle pressed while running: let go first");
         ok(s.nextChange(3200) == 70, "wakes up for the press");

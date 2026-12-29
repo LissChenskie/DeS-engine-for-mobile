@@ -207,6 +207,21 @@ public class LauncherActivity extends Activity {
                             "For mid-range GPUs such as the Galaxy A51's Mali-G72.",
                             "The least GPU work. Small text gets hard to read." }));
             opts.get(2).sel = midRange(ctx) ? 1 : 0;
+            opts.add(new Opt("Shadow size", "DES_SHADOW_RES",
+                    new String[] { "1024", "Game's", "3072", "4096" }, new String[] { "1024", "", "3072", "4096" },
+                    new String[] { "A quarter of the shadow map's pixels: the least GPU work, coarser shadow edges.",
+                            "2048, as on the console.",
+                            "Finer shadow edges, more than twice the pixels to draw.",
+                            "The finest edges. For fast GPUs only." }));
+            opts.get(opts.size() - 1).sel = 1;
+            opts.add(new Opt("Shadow blur", "DES_SHADOW_SOFT",
+                    new String[] { "Off", "Soft", "Softer" }, new String[] { "", "1", "2" },
+                    new String[] { "The game's own shadow edges.",
+                            "Blurs the edges a little.",
+                            "Blurs them more. Costs the most GPU time." }));
+            opts.add(new Opt("FPS counter", "DES_SHOW_FPS",
+                    new String[] { "On", "Off" }, new String[] { "1", "0" },
+                    new String[] { "Frames a second in the top left corner.", "No counter." }));
             card = GameStorage.card(ctx);
             if (haveGame && (gameDir.equals(GameStorage.phone(ctx)) || gameDir.equals(card))) {
                 storage = new Opt("Game files", "",

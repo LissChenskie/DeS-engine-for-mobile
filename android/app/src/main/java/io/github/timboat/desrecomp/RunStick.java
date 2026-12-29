@@ -10,7 +10,7 @@ package io.github.timboat.desrecomp;
  * press, let go: a roll, however quick the tap was.
  */
 final class RunStick {
-    static final float DEAD = 0.10f, RUN_ON = 1.45f, RUN_OFF = 1.15f;
+    static final float DEAD = 0.10f, RUN_ON = 2.9f, RUN_OFF = 2.3f;
     static final long RUN_MIN_MS = 450, GAP_MS = 70, TAP_MS = 100, ROLL_MS = GAP_MS + TAP_MS + GAP_MS;
 
     int pointer = -1;

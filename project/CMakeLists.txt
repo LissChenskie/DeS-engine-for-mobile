@@ -61,10 +61,10 @@ else()
     set(DS_LIFT_OPT_DEFAULT OFF)
 endif()
 option(DS_LIFT_OPT "Optimise the lifted PPU code with tools/lift_opt.py" ${DS_LIFT_OPT_DEFAULT})
-# The passes added for Android (NOTES fix 240: vscr, vbyte, nan, tail) are its default only; native Linux keeps the
+# The passes added for Android (NOTES fix 240: vscr, vbyte, neon, nan, tail) are its default only; native Linux keeps the
 # set it was tested with until they have been checked there.
 if(ANDROID)
-    set(DS_LIFT_OPT_PASSES_DEFAULT "drain,mem,so,cs,cr,noalias,vscr,vbyte,nan,tail")
+    set(DS_LIFT_OPT_PASSES_DEFAULT "drain,mem,direct,so,cs,cr,noalias,vscr,vbyte,neon,nan,tail")
 elseif(CMAKE_HOST_WIN32 AND WIN32)   # without noalias: with `__restrict ctx` the clang-cl build hangs at the first guest calls (fix 324)
     set(DS_LIFT_OPT_PASSES_DEFAULT "drain,mem,so,cs,cr")
 else()
@@ -127,6 +127,12 @@ if(MSVC AND CMAKE_C_COMPILER_ID MATCHES "Clang")
 endif()
 # The native Linux build (clang driver) gets the same alignment, and so does Android (the NDK's clang;
 # CMAKE_SYSTEM_NAME is "Android" there).
+# Android: SPU arithmetic as single NEON instructions (spu_helpers.h) and local-store accesses without the diagnostic
+# tests (spu_context.h). For every target: the runtime sets the rounding mode the lifted SPU code is built for.
+option(DS_SPU_NATIVE "SPU float operations as single host instructions (arm64)" ON)
+if(ANDROID AND DS_SPU_NATIVE)
+    add_compile_definitions(SPU_FLOAT_NATIVE SPU_LS_NODIAG)
+endif()
 if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID) AND CMAKE_C_COMPILER_ID MATCHES "Clang")
     add_compile_options(-falign-functions=64 -falign-loops=64)
 endif()

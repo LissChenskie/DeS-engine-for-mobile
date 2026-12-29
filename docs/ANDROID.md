@@ -217,6 +217,7 @@ row; touch works on every choice.
 | Texture filtering | Game's, 4x, 16x | `PS3_ANISO` |
 | Resolution | 720p, 540p, 480p, 360p | `DES_RES_SCALE` |
 | Screen | 120 Hz, System | `DES_DISPLAY_HZ=0` for System |
+| FPS counter | On, Off | `DES_SHOW_FPS=0`: none |
 | Game files | Phone, SD card | moves them (tap twice); saves stay on the phone. Not tested on a device |
 
 The choices are kept in `files/launcher.ini` (KEY=VALUE lines; a default writes no line). `android_main.cpp`
@@ -400,7 +401,7 @@ M0, measured on a Ryzen 7 5800X (16 threads, 32 GB), NDK r28c, `CMAKE_BUILD_TYPE
 - **A controller** (Bluetooth or USB): SDL's game controller, on the game's pad port 0. Tested: an Xbox
   Series X pad over Bluetooth on the Pixel (no rumble: Android gives SDL none for it there).
 - **Touch** (`TouchControls.java`, `RunStick.java`), drawn over the game while no controller is connected. The left stick
-  appears under the thumb and stays there; pulled well past its ring it holds circle and the character runs (the outer ring shows where).
+  appears under the thumb and stays there; pulled well past its ring it holds circle and the character runs (the knob turns gold).
   A tap on circle while running rolls. The right half turns the camera, also from a finger that holds an attack button.
   **EDIT** (top centre) opens the layout editor: drag buttons, drag the stick zone's edges, `-` / `+` for the size of the
   chosen control, opacity, camera speed, run on / off, reset, cancel, done. State goes to cellPad's port 0
