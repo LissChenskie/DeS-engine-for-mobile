@@ -5162,7 +5162,107 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
          spu_wrch(ctx, SPU_WrEventAck, ctx->gpr[5]);
          ctx->gpr[60] = spu_rotqbyi(ctx->gpr[4], 8);
          ctx->gpr[59] = spu_shlqbyi(ctx->gpr[60], 4);
-@@ -18487,3 +18600,427 @@
+@@ -6801,7 +6914,64 @@
+         { SPU_DIRECT(ctx, 0x8E18, spu_0001_at_0176E300_spu_func_00008E18); }
+ }
+ 
++/* PORT PATCH: the dispatcher's pass over the 512 shader constants, 32 blocks of 2 x 4 from the last down: the new block
++ * is compared with the one sent before, copied over it, and a bit per changed constant goes into r56 / r57. All passes
++ * but the last run here; the last stays with the lifted loop, so every register ends as it did. */
++#if defined(__ARM_NEON)
++static __attribute__((noinline)) void spu0001_const_diff(spu_context* ctx)
++{
++    uint32_t left = 32u - ctx->gpr[23]._u32[0];
++    if (left < 2u || left > 32u) return;
++    left--;
++    uint32_t a = ctx->gpr[22]._u32[0], b = ctx->gpr[67]._u32[0];
++    uint64_t m[2][2];                                   /* r56, r57: high half, low half */
++    for (int h = 0; h < 2; h++)
++        for (int k = 0; k < 2; k++)
++            m[h][k] = (uint64_t)ctx->gpr[56 + h]._u32[2 * k] << 32 | ctx->gpr[56 + h]._u32[2 * k + 1];
++    const u128* const bit[4] = { &ctx->gpr[27], &ctx->gpr[26], &ctx->gpr[25], &ctx->gpr[24] };
++    uint32_t hi[4];
++    uint64_t rest_hi = 0, rest_lo = 0;                  /* words 1..3 of the bits always go in, as gb leaves them 0 */
++    for (int q = 0; q < 4; q++) {
++        hi[q] = bit[q]->_u32[0];
++        rest_hi |= bit[q]->_u32[1];
++        rest_lo |= (uint64_t)bit[q]->_u32[2] << 32 | bit[q]->_u32[3];
++    }
++    for (uint32_t i = 0; i < left; i++) {
++        a -= 64u; b -= 64u;
++        for (uint32_t h = 0; h < 2u; h++) {
++            uint8_t* const pa = &ctx->ls[(a + h * 0x800u) & SPU_LS_MASK & ~15u];
++            const uint8_t* const pb = &ctx->ls[(b + h * 0x800u) & SPU_LS_MASK & ~15u];
++            const uint8x16x4_t old = vld1q_u8_x4(pa), now = vld1q_u8_x4(pb);
++            uint32_t changed = 0;
++            for (int q = 0; q < 4; q++) {
++                const uint8x16_t o = q == 0 ? old.val[0] : q == 1 ? old.val[1] : q == 2 ? old.val[2] : old.val[3];
++                const uint8x16_t w = q == 0 ? now.val[0] : q == 1 ? now.val[1] : q == 2 ? now.val[2] : now.val[3];
++                const uint64x2_t d = vreinterpretq_u64_u8(veorq_u8(o, w));
++                if (vgetq_lane_u64(d, 0) | vgetq_lane_u64(d, 1)) changed |= hi[q];
++            }
++            if (changed | (uint32_t)(rest_hi | rest_lo | (rest_lo >> 32))) vst1q_u8_x4(pa, now);
++            else if (hi[0] == 0u || hi[1] == 0u || hi[2] == 0u || hi[3] == 0u) vst1q_u8_x4(pa, now);
++            const uint64_t H = m[h][0], L = m[h][1];
++            m[h][1] = (L >> 4 | H << 60) | rest_lo;
++            m[h][0] = H >> 4 | (uint64_t)changed << 32 | rest_hi;
++        }
++    }
++    for (int h = 0; h < 2; h++)
++        for (int k = 0; k < 2; k++) {
++            ctx->gpr[56 + h]._u32[2 * k] = (uint32_t)(m[h][k] >> 32);
++            ctx->gpr[56 + h]._u32[2 * k + 1] = (uint32_t)m[h][k];
++        }
++    for (int k = 0; k < 4; k++) {
++        ctx->gpr[22]._u32[k] -= 64u * left;
++        ctx->gpr[67]._u32[k] -= 64u * left;
++        ctx->gpr[23]._u32[k] += left;
++    }
++}
++#endif
+ void spu_0001_at_0176E300_spu_func_00008E18(spu_context* ctx) {
++#if defined(__ARM_NEON)
++        if (((ctx->gpr[22]._u32[0] | ctx->gpr[67]._u32[0]) & 63u) == 0u && !g_spu_ls_watch_n) spu0001_const_diff(ctx);
++#endif
+ loc_00008E18:
+         ctx->gpr[17] = spu_ai(ctx->gpr[22], -64);
+         ctx->gpr[42] = spu_rotqmbii(ctx->gpr[56], -4);
+@@ -9711,7 +9881,34 @@
+         { SPU_DIRECT(ctx, 0xB6F0, spu_0001_at_0176E300_spu_func_0000B6F0); }
+ }
+ 
++/* PORT PATCH: constants into the command stream -- the header word r54, then 128 bytes from r50, 132 bytes on, until
++ * r51 == r52. The lifted loop moves each word with a load, a rotate, a shuffle and a store. All passes but the last
++ * run here, when nothing overlaps; the last stays with the lifted loop, so every register ends as it did. */
++static __attribute__((noinline)) void spu0001_const_emit(spu_context* ctx)
++{
++    const uint32_t left = ctx->gpr[52]._u32[0] - ctx->gpr[51]._u32[0] - 1u;
++    const uint32_t src = ctx->gpr[50]._u32[0], slot = ctx->gpr[83]._u32[0] + 8u;
++    if (!left || left > 256u || (src & 3u) || (slot & 3u) || slot > SPU_LS_MASK - 3u) return;
++    uint32_t to;
++    memcpy(&to, &ctx->ls[slot], 4);
++    to = __builtin_bswap32(to);
++    const uint32_t n = left * 132u, m = left * 128u;
++    if (to != ctx->gpr[16]._u32[0] || (to & 3u) || to > SPU_LS_MASK - n || src > SPU_LS_MASK - m) return;
++    if ((src < to + n && to < src + m) || (slot < to + n && to < slot + 4u)) return;
++    const uint32_t head = __builtin_bswap32(ctx->gpr[54]._u32[0]);
++    for (uint32_t i = 0; i < left; i++) {
++        uint8_t* const p = &ctx->ls[to + i * 132u];
++        memcpy(p, &head, 4);
++        memcpy(p + 4, &ctx->ls[src + i * 128u], 128);
++    }
++    to += n;
++    ctx->gpr[16]._u32[0] = to;
++    to = __builtin_bswap32(to);
++    memcpy(&ctx->ls[slot], &to, 4);
++    for (int k = 0; k < 4; k++) { ctx->gpr[50]._u32[k] += m; ctx->gpr[51]._u32[k] += left; }
++}
+ void spu_0001_at_0176E300_spu_func_0000B6F0(spu_context* ctx) {
++        if (!g_spu_ls_watch_n) spu0001_const_emit(ctx);
+ loc_0000B6F0:
+         ctx->gpr[79] = spu_il(8);
+         ctx->gpr[43] = spu_ls_read128(ctx, ctx->gpr[16]._u32[0] + 0x0);
+@@ -18487,3 +18684,427 @@
      for (const spu_func_entry* e = spu_function_table; e->func; ++e)
          spu_register_function(e->addr, e->func);
  }
@@ -5701,17 +5801,31 @@ diff -ruN a/spu/spu_0009_at_0180E700/spu_recomp.c b/spu/spu_0009_at_0180E700/spu
 diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu_recomp.c
 --- a/spu/spu_0010_at_0181A180/spu_recomp.c
 +++ b/spu/spu_0010_at_0181A180/spu_recomp.c
-@@ -1,6 +1,9 @@
+@@ -1,6 +1,23 @@
  /* Auto-generated by spu_lifter.py -- do not edit by hand. */
  #include "spu_recomp.h"
  #include "spu_helpers.h"
++/* PORT PATCH: synth2 fills its buffers one word a pass (E18, 1DE8) -- read the quadword, cwd + shufb the word of `val`
++ * in, write it back, at += 4, n += 1 until n == end: 18% of the thread on a Galaxy A51. From the first aligned
++ * quadword on, whole quadwords are written here; at least the last pass is left to the loop, so every register ends as
++ * it did. */
++static inline void spu0010_fill(spu_context* ctx, int at, int n, int val, int end)
++{
++    const uint32_t left = ctx->gpr[end]._u32[0] - ctx->gpr[n]._u32[0], to = ctx->gpr[at]._u32[0];
++    if ((to & 15u) || left <= 4u || left > 0x10000u) return;
++    const uint32_t quads = (left - 1u) / 4u;
++    u128 fill;
++    for (int k = 0; k < 4; k++) fill._u32[k] = ctx->gpr[val]._u32[0];
++    for (uint32_t i = 0; i < quads; i++) spu_ls_write128(ctx, to + 16u * i, fill);
++    for (int k = 0; k < 4; k++) { ctx->gpr[at]._u32[k] += 16u * quads; ctx->gpr[n]._u32[k] += 4u * quads; }
++}
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
  
  
  void spu_0010_at_0181A180_spu_func_00000090(spu_context* ctx) {
-@@ -764,6 +767,20 @@
+@@ -764,6 +781,20 @@
  }
  
  void spu_0010_at_0181A180_spu_func_00000AC4(spu_context* ctx) {
@@ -5732,7 +5846,15 @@ diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu
  loc_00000AC4:
          ctx->gpr[15] = spu_ls_read128(ctx, ctx->gpr[5]._u32[0] + ctx->gpr[4]._u32[0]);
          ctx->gpr[16] = spu_cbx(ctx->gpr[5], ctx->gpr[4]);
-@@ -1185,7 +1202,402 @@
+@@ -962,6 +993,7 @@
+ 
+ void spu_0010_at_0181A180_spu_func_00000E18(spu_context* ctx) {
+ loc_00000E18:
++        spu0010_fill(ctx, 5, 6, 7, 85);
+         ctx->gpr[6] = spu_ai(ctx->gpr[6], 1);
+         ctx->gpr[10] = spu_ls_read128(ctx, ctx->gpr[5]._u32[0] + 0x0);
+         ctx->gpr[11] = spu_cwd(ctx->gpr[5], 0);
+@@ -1185,7 +1217,402 @@
          { SPU_DIRECT(ctx, 0x1090, spu_0010_at_0181A180_spu_func_00001090); }
  }
  
@@ -6135,7 +6257,15 @@ diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu
          ctx->gpr[23] = spu_shli(ctx->gpr[88], 2);
          ctx->gpr[26] = spu_ls_read128(ctx, ctx->gpr[80]._u32[0] + 0xA0);
          ctx->gpr[28] = spu_sfi(ctx->gpr[88], 511);
-@@ -3371,7 +3783,213 @@
+@@ -2156,6 +2583,7 @@
+ 
+ void spu_0010_at_0181A180_spu_func_00001DE8(spu_context* ctx) {
+ loc_00001DE8:
++        spu0010_fill(ctx, 8, 5, 9, 11);
+         ctx->gpr[5] = spu_ai(ctx->gpr[5], 1);
+         ctx->gpr[13] = spu_ls_read128(ctx, ctx->gpr[8]._u32[0] + 0x0);
+         ctx->gpr[3] = spu_cwd(ctx->gpr[8], 0);
+@@ -3371,7 +3799,213 @@
          { SPU_DIRECT(ctx, 0x2C20, spu_0010_at_0181A180_spu_func_00002C20); }
  }
  
@@ -6349,7 +6479,7 @@ diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu
  loc_00002C20:
          ctx->gpr[30] = spu_fa(ctx->gpr[9], ctx->gpr[5]);
          ctx->gpr[32] = spu_ls_read128(ctx, ctx->gpr[7]._u32[0] + 0x0);
-@@ -7215,7 +7833,238 @@
+@@ -7215,7 +7849,238 @@
          { SPU_DIRECT(ctx, 0x63C8, spu_0010_at_0181A180_spu_func_000063C8); }
  }
  
@@ -6588,7 +6718,7 @@ diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu
  loc_000063C8:
          ctx->gpr[8] = spu_ai(ctx->gpr[8], 1);
          ctx->gpr[52] = spu_ls_read128(ctx, ctx->gpr[7]._u32[0] + 0x0);
-@@ -7233,6 +8082,7 @@
+@@ -7233,6 +8098,7 @@
          spu_ls_write128(ctx, ctx->gpr[6]._u32[0] + 0xC00, ctx->gpr[46]);
          ctx->gpr[6] = spu_ai(ctx->gpr[6], 16);
          if (ctx->gpr[45]._u32[0] == 0) goto loc_000063C8;

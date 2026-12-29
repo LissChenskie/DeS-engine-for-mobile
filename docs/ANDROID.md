@@ -10,10 +10,43 @@ on a Linux PC or a Mac with the NDK; the APK is made from your own disc and stay
 tutorial (once its pipeline cache is warm: see Performance), and on an AYN Thor Max (Adreno 740) at 30 fps with its
 built-in controls.
 
-## Galaxy A51 (Exynos 9611): not run yet
+## Galaxy A51 (Exynos 9611): what was measured (2026-12-29)
 
-The target of this fork: 4x Cortex-A73 at 2.3 GHz + 4x Cortex-A53, Mali-G72 MP3, Vulkan 1.1. **Nothing here has been
-measured on that phone.** The measurements below put the game at 2.9-3.2 cores of a Snapdragon 8 Gen 2 for 30 fps, so the
+One heavy place (an underground passage with fog, about 280 draws and 440,000 indices a frame), 360p, no frame limit below 60:
+27.7 fps at first, 30.2 with the changes to the shadow map, depth and caches, and 38 to 41 in five runs with a vblank thread of
+its own, the profile-guided build and the trimmed runtime (not measured apart). The phone lowers the clock of its big cores
+from 2.31 to 1.98-2.21 GHz as it warms up, which is most of the difference between runs. 720p has not been measured since.
+
+- **The shadow map was copied four times through memory every frame.** The shadow pass seemed to take 16 ms of 30 ms GPU time;
+  most of it was the copy depth -> buffer -> image that let the shaders read it. They now read the depth surface
+  itself (`VK_DEPTH_ALIAS=0`: the copy). The pass is down to 4.5 ms, a frame to 19 ms, and the GPU waits for the CPU.
+- **Depth:** a full-screen effect that uses no depth no longer has the depth surface attached, and stencil nobody has
+  used is neither loaded nor stored (`VK_SCRATCH_DEPTH=0`: as before). The shadow pass has no colour attachment
+  (`VK_DEPTH_ONLY=0`).
+- **Vertex shaders** multiply plainly wherever no infinity can reach (`RSX_VP_LEGACY_MUL=1`: the old way), pixel shaders
+  calculate in 16 bits where the PS3's did (`RSX_FP_HALF=0`: always 32). Cheaper, but no gain in fps was seen from either.
+- **Core placement** for phones with 4 + 4 cores (`DES_PIN=off`: none).
+- **The vblank has its own thread.** The thread that draws also made the vblank ticks, so none came while it was drawing and
+  the game's frame thread, which waits for them, woke late (`PS3_VBLANK_THREAD=0`: as before).
+- **Profile-guided build:** `port/pgo/android.profdata`, recorded on the phone, is used by the build when it is there. It is
+  made from your own build and is not in the repository.
+- **Submitting and presenting** on a thread of their own (`VK_SUBMIT_THREAD=1`) was tried and is off: seconds at 14-25 fps.
+- **SPU loops made native:** the comparison and copy of the shader constants in the command dispatcher, and the buffer
+  fills of the sound synthesizer. Each was compared with the lifted loop on the phone, 3,000 random states, no difference.
+- **The copy to the screen** is a submission of its own (`VK_SPLIT_PRESENT=0`: with the drawing) and the swapchain has one more
+  image (`VK_SWAP_IMAGES=1`: as before), so that drawing does not wait for the display. No gain in fps was seen yet.
+- **Memory:** the per-frame rings took 352 MB and the geometry buffer 256 MB, at once and whether used or not, and Android
+  was swapping all the time. Now 176 and 128 MB; `rsx_geom_alloc.h` gives blocks of the exact size and joins freed ones.
+- **Code layout:** the functions the profile calls hot are kept together, 0.7 MB instead of spread over 90 MB.
+- **The caches** (`hdd1`, compiled shaders) are in the app's internal folder, not beside the game.
+
+Tools: `VK_GPU_TIMES=1` prints what each pass takes on the GPU, `VK_PASS_STATS=1` counts them, `VK_PASS_TRACE=<frame>` lists
+one frame's passes, `VK_SYNC_STATS=1` shows the waits; `[hitch-box]` lines name the threads that were busy during a stall.
+`VK_DEPTH24=1` draws with 24-bit depth (an experiment).
+
+## Galaxy A51: notes from before the first run
+
+The target of this fork: 4x Cortex-A73 at 2.3 GHz + 4x Cortex-A53, Mali-G72 MP3, Vulkan 1.1. The measurements below put the game at 2.9-3.2 cores of a Snapdragon 8 Gen 2 for 30 fps, so the
 CPU is expected to be the limit.
 
 - **DXT textures:** Mali samples no BC format, and the renderer left such textures out. They are now rewritten block by

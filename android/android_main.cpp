@@ -76,6 +76,27 @@ void open_up(const std::string& dir) { nftw(dir.c_str(), open_entry, 16, FTW_PHY
 
 void rm_rf(const std::string& dir) { nftw(dir.c_str(), rm_entry, 16, FTW_DEPTH | FTW_PHYS); }
 
+// The plain files of one folder into another. False when one could not be copied.
+bool copy_files(const std::string& from, const std::string& to) {
+    DIR* d = opendir(from.c_str());
+    if (!d) return false;
+    bool ok = true;
+    std::string buf(1 << 20, 0);
+    while (struct dirent* e = readdir(d)) {
+        const std::string a = from + "/" + e->d_name, b = to + "/" + e->d_name;
+        struct stat st;
+        if (stat(a.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        FILE* in = fopen(a.c_str(), "rb"); FILE* out = in ? fopen(b.c_str(), "wb") : nullptr;
+        size_t n;
+        while (in && out && (n = fread(&buf[0], 1, buf.size(), in)) > 0) if (fwrite(&buf[0], 1, n, out) != n) ok = false;
+        if (!in || !out || ferror(in)) ok = false;
+        if (in) fclose(in);
+        if (out && fclose(out) != 0) ok = false;
+    }
+    closedir(d);
+    return ok;
+}
+
 void mkdirs(const std::string& dir) {
     for (size_t i = 1; i <= dir.size(); i++)
         if (i == dir.size() || dir[i] == '/') mkdir(dir.substr(0, i).c_str(), 0775);
@@ -156,7 +177,7 @@ void* pgo_thread(void*) {
 }
 #endif
 
-// DES_PIN (des.ini; unset = nothing is pinned): "name=mask;name=mask;..." -- every 2 s, each thread whose
+// DES_PIN (des.ini; unset = default_pins): "name=mask;name=mask;..." -- every 2 s, each thread whose
 // name contains <name> is kept on the cores of the hex <mask> (bit n = core n). MAIN stands for the game's
 // main thread (the first "Thread-3": the boot harness's guest thread has only its Java-given name).
 // For finding a placement on a phone: the game's main, character and graphics threads hand a frame to
@@ -201,9 +222,33 @@ void pin_threads(const char* spec) {
     closedir(d);
 }
 
+// The placement for a phone of four slow and four fast cores (Exynos 9611: A53 + A73, capacity 369 / 874), used when
+// DES_PIN is not set: the threads that hand the frame to one another stay on the fast cores, the sound mixers and the
+// file streaming on the slow ones. synth2 is not among them: a voice block has a deadline a slow core would miss.
+// The SPU jobs may run anywhere. Measured on the Galaxy A51, heavy level: 24 -> 27.6 fps. DES_PIN=off = none.
+const char* default_pins() {
+    long cap[8];
+    for (int c = 0; c < 9; c++) {
+        char p[80];
+        snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
+        FILE* f = fopen(p, "r");
+        if (c == 8) { if (f) fclose(f); return f ? nullptr : cap[4] >= cap[0] * 3 / 2 && cap[0] == cap[3] && cap[4] == cap[7]
+            ? "MAIN=f0;HighGraphic=f0;Thread-2=f0;ChrIns=f0;_cellsurMix=0f;_sys_Mixer=0f;MOMixer=0f;MOStream=0f;AudioTrack=0f" : nullptr; }
+        if (!f) return nullptr;
+        const int ok = fscanf(f, "%ld", &cap[c]);
+        fclose(f);
+        if (ok != 1 || cap[c] <= 0) return nullptr;
+    }
+    return nullptr;
+}
+
 void* pin_thread(void*) {
     const char* spec = getenv("DES_PIN");
-    if (!spec || !*spec) return nullptr;
+    if (!spec) {
+        spec = default_pins();
+        if (spec) fprintf(stderr, "[android] four slow and four fast cores: %s\n", spec);
+    }
+    if (!spec || !strchr(spec, '=')) return nullptr;
     for (;;) { pin_threads(spec); sleep(2); }
     return nullptr;
 }
@@ -328,7 +373,12 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     // The drives (play.sh: PS3_HDD0_ROOT / PS3_HDD1_ROOT / PS3_DEV_FLASH) and the saves (PS3_GAMEDATA_ROOT;
     // the desktop builds use ./gamedata, which is the same folder here).
     def("PS3_HDD0_ROOT", (F + "/hdd0").c_str());
-    def("PS3_HDD1_ROOT", (F + "/hdd1").c_str());
+    // The two caches live in the app's own folder, not beside the game: that one may be an SD card, and on the shared
+    // storage an open went through two more file systems (88-317 ms at the worst while a level streamed in).
+    const char* own = SDL_AndroidGetInternalStoragePath();
+    const std::string C = own && *own ? own : F;
+    def("PS3_HDD1_ROOT", (C + "/hdd1").c_str());
+    if (C != F && exists(F + "/hdd1/cache")) rm_rf(F + "/hdd1/cache");      // emptied at every start anyway
     def("PS3_DEV_FLASH", (F + "/no_flash").c_str());
     // DES_BOSS_RUSH=1 (the launcher's "Boss rush"): the 30 files boss rush changes are served from
     // files/game_bossrush over files/game (PS3_GAME_OVERLAY, sys_fs.c; android/push_game.sh bossrush puts them
@@ -374,7 +424,15 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     def("VK_DRAW_BATCH", "1");
     def("PS3RECOMP_VK_FULLSCREEN", "1");
     def("RSX_VK_ASYNC_SHADERS", "1");
-    def("PS3RECOMP_SPIRV_CACHE", (F + "/cache/spirv").c_str());
+    if (C != F && !exists(C + "/cache/spirv") && exists(F + "/cache/spirv")) {      // once: what is compiled already moves over
+        mkdirs((C + "/cache/spirv.new").c_str());
+        if (copy_files(F + "/cache/spirv", C + "/cache/spirv.new") &&
+            rename((C + "/cache/spirv.new").c_str(), (C + "/cache/spirv").c_str()) == 0) {
+            rm_rf(F + "/cache/spirv");
+            fprintf(stderr, "[android] the shader cache is now in %s\n", C.c_str());
+        }
+    }
+    def("PS3RECOMP_SPIRV_CACHE", (C + "/cache/spirv").c_str());
     // The SPU command dispatcher (NOTES fixes 145, 150).
     def("DES_DISPQ_BATCH", "1");
     def("SPU_DISPQ_WAIT", "1");
@@ -395,7 +453,9 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     // (DES_ANDROID_FRAME_RATE, rsx_vulkan_backend.c), so 40 fps gets a 120 Hz panel.
     if (const char* fps = getenv("DES_FPS")) {
         if (!strcmp(fps, "60")) {
-            def("DES_60FPS", "1"); def("PS3_VBLANK_HZ", "120"); def("PS3_CLOCK_SCALE", "200");
+            // The loop waits this many ticks from the end of the last frame's work: 4 of 480 Hz are the 8.3 ms of one
+            // tick at 120 Hz, without the wait for the next whole tick. (8 of them cost the Galaxy A51 4 fps.)
+            def("DES_60FPS", "1"); def("PS3_VBLANK_HZ", "480"); def("DES_FRAME_INTERVAL", "4"); def("PS3_CLOCK_SCALE", "200");
             def("DES_ANDROID_FRAME_RATE", "60");
         } else if (!strcmp(fps, "unlimited")) {
             def("DES_60FPS", "1"); def("PS3_VBLANK_HZ", "480"); def("PS3_CLOCK_SCALE", "200"); def("DES_MAX_FPS", "240");

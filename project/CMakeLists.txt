@@ -393,7 +393,10 @@ if(ANDROID)
     find_package(SDL2 REQUIRED)   # android_main.cpp: SDL_AndroidGetExternalStoragePath
     target_link_libraries(${PROJECT_NAME} PRIVATE SDL2::SDL2 android log)
     target_link_options(${PROJECT_NAME} PRIVATE
-        -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--exclude-libs,ALL)
+        -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--exclude-libs,ALL
+        # The profile marks functions hot and unlikely; kept apart they fill 90 MB of code from one end, where the
+        # default leaves them in file order and a Cortex-A73 keeps missing its instruction TLB.
+        -Wl,-z,keep-text-section-prefix)
 endif()
 
 # The runtime is C++, and on Apple also Objective-C. Letting CMake infer the
