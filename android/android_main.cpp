@@ -497,6 +497,9 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     def("DES_STEP_STATS", "1");
     def("EVT_BACKLOG", "1");
     def("HITCH_MS", "100");
+    // The newest finished picture at each refresh. With FIFO a frame of 28 ms was always shown for two whole refreshes
+    // of 16.6 ms, 30.2 fps however much faster it got.
+    def("PS3RECOMP_VK_PRESENT_MODE", "mailbox");
     // No movies (no FFmpeg in this build), the console's 30 fps, straight to the title screen.
     def("PS3_NO_SAIL", "1");
     def("DES_FPS", "30");
