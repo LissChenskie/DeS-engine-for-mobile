@@ -31,7 +31,7 @@ void rsx_draw_engine_fragment_constants(uint32_t place, const uint32_t* v, uint3
 static const uint8_t* s_behind; static uint32_t s_behind_n, s_turn; static int s_same;
 void rsx_draw_engine_carried(uint32_t at, const void* data, uint32_t bytes)
 {
-    if (bytes) s_same = s_behind && at == 0x1F000000u && bytes == s_behind_n + 16u && !memcmp(data, s_behind, s_behind_n);
+    if (bytes) s_same = s_behind && at == 0x0F000000u && bytes == s_behind_n + 16u && !memcmp(data, s_behind, s_behind_n);
 }
 void rsx_draw_engine_vertex_constants(const uint32_t* c, uint32_t n) { for (; n; n--, c += 5) memcpy(s_const[c[0] & 511u], c + 1, 16); }
 void rsx_draw_engine_state(const uint32_t (*r)[2], uint32_t n) { for (uint32_t i = 0; i < n; i++) rsx_draw_engine_method(r[i][0], r[i][1]); }
@@ -65,6 +65,7 @@ int main(int argc, char** argv)
 {
     FILE* fp = argc > 1 ? fopen(argv[1], "rb") : NULL;
     if (!fp) return 2;
+    FILE* const dump = argc > 2 ? fopen(argv[2], "w") : NULL;     /* what each draw gives its fragment program */
     fseek(fp, 0, SEEK_END); s_len = (size_t)ftell(fp); rewind(fp);
     s_file = malloc(s_len);
     if (fread(s_file, 1, s_len, fp) != s_len) return 2;
@@ -103,8 +104,18 @@ int main(int argc, char** argv)
         const int gives = behind && (++s_turn & 3u);            /* every fourth: state only, as when the old program emits it */
         if (behind) touch(r.a + 16u, behind);
         s_behind = gives ? vm_base + r.a + 16 : NULL; s_behind_n = behind;
-        R.carried = gives ? 0x1F000000u : 0u;
+        R.carried = gives ? 0x0F000000u : 0u;
         ds2_draw_command(&R, r.p, r.a);              /* first: it brings in the memory both read */
+        if (dump && s_want.fragment_constants) {     /* place, elements, blending, constants: { offset, value } with their numbers */
+            const uint8_t* const p = R.dev + 0x4A0;
+            const uint8_t* const list = mem(NULL, ds2_be32(p + 0x1C) + 16u * s_want.fragment_constants, 8u * s_want.fragment_constants);
+            fprintf(dump, "D %x %u %x %u", R.fragment_code, s_want.count, R.reg[0x310 >> 2], s_want.fragment_constants);
+            for (uint32_t i = 0; i < s_want.fragment_constants; i++) {
+                const uint32_t* const v = s_want.fragment_constant[i].value;
+                fprintf(dump, " %x:%x:%x,%x,%x,%x", ds2_be32(list + 8 * i) & 255u, s_want.fragment_constant[i].at, v[0], v[1], v[2], v[3]);
+            }
+            fprintf(dump, "\n");
+        }
         ds2_live_draw(ls, cmd, gives ? r.a + 16u : 0u);
         if (get(0x13388) != put + 8u || get(put) != (1u << 18 | DS2_MARK)) { printf("no mark\n"); return 1; }
         R.constants_dirty = 0;
@@ -114,6 +125,8 @@ int main(int argc, char** argv)
         if (gives) { carried++; if (!s_same) bad_draw++; s_same = 0; }
         if (real) draws++; else state++;
         if (s_elements - before != (unsigned)real || (real && (s_prim != s_want.primitive || s_count != s_want.count || s_first != s_want.first || s_indexed != s_want.indexed))) bad_draw++;
+        if (gives) for (uint32_t i = 0; i < 16u; i++)      /* the engine keeps 28 bits of a vertex offset: all of it must fit */
+            if ((s_reg[(0x1740 >> 2) + i] >> 4 & 15u) && (s_reg[(0x1680 >> 2) + i] & 0x70000000u)) { bad_draw++; break; }
         unsigned n = 0;
         for (uint32_t i = 0; i < 2048u; i++) {
             const uint32_t m = i << 2;

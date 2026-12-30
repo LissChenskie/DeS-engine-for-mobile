@@ -320,7 +320,7 @@ row; touch works on every choice.
 | Screen | 120 Hz, System | `DES_DISPLAY_HZ=0` for System |
 | FPS counter | On, Off | `DES_SHOW_FPS=0`: none |
 | Video driver | Phone's, A51, soulexit, JimVulkan | `DES_VK_DRIVER`: an open PanVK driver for this app alone, no root (`android/drivers/README.md`) |
-| New engine | Off, On | `DES_ENGINE2`: the rewritten drawing path (docs/ENGINE2.md), under test |
+| New engine | On, Off | `DES_ENGINE2=0`: the old drawing path (docs/ENGINE2.md) |
 | Game files | Phone, SD card | moves them (tap twice); saves stay on the phone. Not tested on a device |
 
 The video drivers other than the phone's are test builds for Mali GPUs: the picture may be wrong and the phone may hang. When one

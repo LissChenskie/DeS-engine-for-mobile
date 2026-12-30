@@ -32,7 +32,7 @@ typedef struct {
 
 #define RING (16u << 20)
 #define LARGEST (65536u + DS2_CARRIED_LARGEST)    /* more than 900 registers, 512 constants and 128 patches */
-#define CARRIED 0x1F000000u                       /* the offset in main memory where the engine is told to see carried data */
+#define CARRIED 0x0F000000u                       /* the offset in main memory where the engine is told to see carried data: it keeps 28 bits of a vertex offset */
 static uint8_t* s_ring;
 static uint64_t s_head;
 static _Atomic uint64_t s_tail;
@@ -46,10 +46,17 @@ int ds2_live_on(void)
     static int on = -1;
     if (on < 0) {
         const char* e = getenv("DES_ENGINE2");
-        on = e && e[0] == '1' && (s_ring = malloc(RING)) != NULL;
+        on = !(e && e[0] == '0') && (s_ring = malloc(RING)) != NULL;
         fprintf(stderr, "[engine 2] %s\n", on ? "draws" : "off");
     }
     return on;
+}
+
+unsigned ds2_live_parts(void)
+{
+    static int parts = -1;
+    if (parts < 0) { const char* e = getenv("DES_ENGINE2_PARTS"); parts = e && *e ? atoi(e) & 7 : 7; }
+    return (unsigned)parts;
 }
 
 static void out(void* u, uint32_t m, uint32_t v) { (void)u; s_regs[s_n][0] = m; s_regs[s_n++][1] = v; }
@@ -123,7 +130,7 @@ void ds2_live_draw(uint8_t* ls, uint32_t cmd, uint32_t carried)
         r->primitive = d.primitive; r->first = d.first; r->count = d.count; r->indexed = d.indexed;
     } else {
         /* The old code sets the attributes of a draw that carries its vertices: make its shadow of them differ from everything. */
-        for (uint32_t i = 0; i < 16; i++) { memset(ls + ((shadow + 0x1B70u + 32u * i) & 0x3FFF0u), 0xFF, 32); f->known[(0x1740 >> 2) + i] = f->known[(0x1680 >> 2) + i] = 0; }
+        for (uint32_t i = 0; i < 16; i++) { memset(ls + ((shadow + 0x1B70u + 16u * i) & 0x3FFF0u), 0xFF, 16); f->known[(0x1740 >> 2) + i] = f->known[(0x1680 >> 2) + i] = 0; }
         f->known[0x181C >> 2] = f->known[0x1820 >> 2] = f->known[0x1714 >> 2] = 0;
     }
     r->registers = s_n;
@@ -171,6 +178,16 @@ void ds2_live_take(uint32_t value)
     const rec* const r = (const rec*)(s_ring + ((uint64_t)value << 4) % RING);
     const uint32_t (*reg)[2] = (const uint32_t (*)[2])(r + 1);
     rsx_draw_engine_state(reg, r->registers);
+    static long long log_at = -2, taken;                                       /* DS2_LOG=<n>: 60 draws from the n-th */
+    if (log_at == -2) { const char* e = getenv("DS2_LOG"); log_at = e && *e ? atoll(e) : -1; }
+    if (++taken >= log_at && log_at >= 0 && taken < log_at + 60) {
+        const uint32_t* const c = (const uint32_t*)(reg + r->registers) + 5u * r->constants;
+        fprintf(stderr, "[ds2] %lld prim %u first %u count %u indexed %u carried %u regs %u consts %u code %x fp %x patches %u:", taken, r->primitive, r->first,
+                r->count, r->indexed, r->carried, r->registers, r->constants, r->vertex_code, r->fragment_code, r->patches);
+        for (uint32_t i = 0; i < r->registers && i < 40u; i++) fprintf(stderr, " %x=%x", reg[i][0], reg[i][1]);
+        if (r->carried) { fprintf(stderr, " | data"); for (uint32_t i = 0; i < 24u && i < r->carried / 4u; i++) fprintf(stderr, " %08x", __builtin_bswap32(c[5u * r->patches + i])); }
+        fprintf(stderr, "\n");
+    }
     if (r->vertex_code) {
         rsx_draw_engine_method(0x1E9C, 0);
         const uint32_t* const code = (const uint32_t*)(vm_base + r->vertex_code);

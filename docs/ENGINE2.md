@@ -55,7 +55,8 @@ Each step can be switched off, and is kept only when the picture is the same and
 
 ## Where it stands (2026-12-30)
 
-In the build, off until it has been seen on the phone: `DES_ENGINE2=1`, or "New engine" in the launcher.
+On by default (`DES_ENGINE2=0`, or "New engine: Off" in the launcher: the old path). Seen on a Galaxy A51 in the menu and in
+Boletaria at 720p: the picture is right; 24.3 and 23.8 fps against 23.5 with the old path, one run each, which is within the noise.
 
 - The queue: `des_dispq_fast` (lifted program 0001) reads the game's commands straight from guest memory. State commands and the two
   ordinary draws go to `engine2/`, and so do draws that carry their vertices; the old program keeps jumps, clears, the end of the
@@ -67,9 +68,8 @@ In the build, off until it has been seen on the phone: `DES_ENGINE2=1`, or "New 
 `engine2/check.sh <trace>` needs no phone. On 6481 recorded draws the state, constants and draws after the ring are those of the
 plain front, and that one equals the old program's in what the recording can show.
 
-**The GPU is a limit of its own at 720p.** Recorded in the heavy place (30 Dec, `VK_GPU_TIMES=1`, 25 fps): 34.6 ms a frame, 5.5 of
-them between frames, so about 29 ms of work; 60 fps leaves 16.7. The largest: the world 8.3 ms, a pass of 14 blended draws 4.6, the
-shadow map 4.1 (2048), the interface's pass 3.1. Each of these times is approximate, as passes overlap on this GPU; the sum counts.
-With no processor time at all this place would run at about 34 fps. Engine 2 alone cannot bring 60 there.
+**The GPU at 720p.** `VK_GPU_TIMES=1` counts the time inside command buffers and, apart from it, the time between them. In the heavy
+place (30 Dec, 25 fps) that was 34.6 ms a frame and 5.5 between; in Boletaria (23.8 fps) 41.4 and 20.1, which is more than the
+42 ms a frame lasted, so the second pair cannot be taken literally. The largest pass is the world, 8 to 14 ms. 60 fps leaves 16.7.
 
 Skinning is already done by the game's own vertex programs. The costly SPU jobs 0004 and 0005 look like particle effects.

@@ -15,6 +15,8 @@ int  ds2_live_on(void);
 uint32_t ds2_live_state(uint8_t* ls, const uint8_t* e, uint32_t at);
 /* carried: guest address of what follows a command 32 or 34; 0: the old program emits that draw itself, only its state goes this way. */
 #define DS2_CARRIED_LARGEST 32768u
+/* What the queue's fast path may take itself: 1 draws that carry their vertices, 2 the others, 4 state. All by default. */
+unsigned ds2_live_parts(void);
 void ds2_live_draw(uint8_t* ls, uint32_t cmd, uint32_t carried);
 void ds2_live_other_command(uint32_t cmd);        /* the old program is about to write registers of its own */
 /* The drawing thread: the mark `value` was met. */

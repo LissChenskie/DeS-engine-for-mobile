@@ -5295,7 +5295,7 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
          spu_wrch(ctx, SPU_WrEventAck, ctx->gpr[5]);
          ctx->gpr[60] = spu_rotqbyi(ctx->gpr[4], 8);
          ctx->gpr[59] = spu_shlqbyi(ctx->gpr[60], 4);
-@@ -2669,7 +2801,19 @@
+@@ -2669,7 +2801,20 @@
          { SPU_DIRECT(ctx, 0x5400, spu_0001_at_0176E300_spu_func_00005400); }
  }
  
@@ -5305,6 +5305,7 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
 +static __attribute__((noinline)) void des_engine2(spu_context* ctx, uint32_t cmd, uint32_t carried)
 +{
 +    const u128 r0 = ctx->gpr[0];
++    ctx->gpr[3] = spu_ila(0x13380); ctx->gpr[4] = spu_ila(0x13500);   /* 7D70's arguments: the queue's fast path comes here without them */
 +    ctx->gpr[0] = spu_link(0x5480); { int32_t _si = (int32_t)ctx->image_id; ctx->host_depth++; spu_0001_at_0176E300_spu_func_00007D70(ctx); spu_drain_call(ctx, 0x5480); ctx->host_depth--; spu_img_restore(ctx, _si); }
 +    ctx->gpr[0] = r0;
 +    ds2_live_draw(ctx->ls, cmd, carried);
@@ -5315,7 +5316,7 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
          /* nop */;
          /* branch hint (ignored) */;
          /* nop */;
-@@ -6801,7 +6945,67 @@
+@@ -6801,7 +6946,67 @@
          { SPU_DIRECT(ctx, 0x8E18, spu_0001_at_0176E300_spu_func_00008E18); }
  }
  
@@ -5383,7 +5384,7 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
  loc_00008E18:
          ctx->gpr[17] = spu_ai(ctx->gpr[22], -64);
          ctx->gpr[42] = spu_rotqmbii(ctx->gpr[56], -4);
-@@ -9711,7 +9915,34 @@
+@@ -9711,7 +9916,34 @@
          { SPU_DIRECT(ctx, 0xB6F0, spu_0001_at_0176E300_spu_func_0000B6F0); }
  }
  
@@ -5418,7 +5419,7 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
  loc_0000B6F0:
          ctx->gpr[79] = spu_il(8);
          ctx->gpr[43] = spu_ls_read128(ctx, ctx->gpr[16]._u32[0] + 0x0);
-@@ -11073,6 +11304,7 @@
+@@ -11073,6 +11305,7 @@
  }
  
  void spu_0001_at_0176E300_spu_func_0000CA40(spu_context* ctx) {
@@ -5426,7 +5427,7 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
          /* nop */;
          /* branch hint (ignored) */;
          /* nop */;
-@@ -12567,6 +12799,7 @@
+@@ -12567,6 +12800,7 @@
  }
  
  void spu_0001_at_0176E300_spu_func_0000DEE0(spu_context* ctx) {
@@ -5434,7 +5435,7 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
          ctx->gpr[7] = spu_il(10192);
          /* branch hint (ignored) */;
          ctx->gpr[5] = spu_il(7024);
-@@ -18487,3 +18720,533 @@
+@@ -18487,3 +18721,534 @@
      for (const spu_func_entry* e = spu_function_table; e->func; ++e)
          spu_register_function(e->addr, e->func);
  }
@@ -5506,8 +5507,9 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
 +                next += behind;
 +            } else if (t == 8u) next += 16u;
 +            if (next == p || (p > c && p < next)) break;
++            if (!(ds2_live_parts() & (t < 30u ? 4u : t & 1u ? 1u : 2u))) break;      /* DES_ENGINE2_PARTS, to look for faults */
 +            if (t >= 30u && t <= 33u) {                /* a draw */
-+                if (!(des_dispq_ls32(ctx, 0x13384) > des_dispq_ls32(ctx, 0x13388))) break;     /* the output buffer is full */
++                if (!(des_dispq_ls32(ctx, 0x13384) > des_dispq_ls32(ctx, 0x13388) + 0x200u)) break;   /* nearly full: the loop's own check, before the next command, empties it. One slow command follows this path without a check, and needs room */
 +                memcpy(ls + 0x13560, e, 16);
 +                memcpy(ls + 0x1335C, ls + 0x13388, 4);  /* where this command's output starts */
 +                const uint32_t pc = ctx->pc;

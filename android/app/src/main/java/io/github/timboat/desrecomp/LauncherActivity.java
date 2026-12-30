@@ -209,9 +209,9 @@ public class LauncherActivity extends Activity {
                             "The least GPU work. Small text gets hard to read." }));
             opts.get(2).sel = midRange(ctx) ? 1 : 0;
             opts.add(new Opt("New engine", "DES_ENGINE2",
-                    new String[] { "Off", "On" }, new String[] { "", "1" },
-                    new String[] { "Drawing goes the old, proven way.",
-                            "The rewritten drawing path. Under test: turn it off if the picture is wrong." }));
+                    new String[] { "On", "Off" }, new String[] { "", "0" },
+                    new String[] { "The rewritten drawing path.",
+                            "Drawing goes the old way. For when the picture is wrong." }));
             opts.add(new Opt("Shadow size", "DES_SHADOW_RES",
                     new String[] { "1024", "Game's", "3072", "4096" }, new String[] { "1024", "", "3072", "4096" },
                     new String[] { "A quarter of the shadow map's pixels: the least GPU work, coarser shadow edges.",
