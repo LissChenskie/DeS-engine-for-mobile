@@ -30,6 +30,21 @@ from 2.31 to 1.98-2.21 GHz as it warms up, which is most of the difference betwe
   the game's frame thread, which waits for them, woke late (`PS3_VBLANK_THREAD=0`: as before).
 - **Profile-guided build:** `port/pgo/android.profdata`, recorded on the phone, is used by the build when it is there. It is
   made from your own build and is not in the repository.
+- **Every second drawn frame was not shown at 720p.** The game asks for a flip at the place it has written up to; if the
+  walker of the command stream had not got there 34 ms later, the flip fired anyway and the walker ran past the place. A
+  720p frame takes the GPU longer than that, so half the pictures were drawn for nothing. The 34 ms now count from the
+  walker's last step. 13.8 -> 25.4 fps at 720p in the heavy place, one run each.
+- **Frame overlap** (`DES_FRAME_OVERLAP=1`, off by default): the render thread does not wait for the SPU command dispatcher at the
+  end of a frame; the dispatcher's thread writes the flip and publishes the stream itself. One run each at 360p: 40.6 fps
+  with it, 38.6 without, which is inside the spread between runs.
+- **The command dispatcher** takes all waiting register and texture commands but the last in one native loop
+  (`DES_DISPQ_FAST=0`: one by one, lifted).
+- **The drawing thread:** only the vertex constants a program reads are copied (`VK_VS_PARTIAL=0`: all 8 KB), the indices are
+  hashed whole every 16th look and sampled in between, as the vertices were (`PS3RECOMP_ENG_IDX_MEMO=0`), an unchanged
+  texture is looked at every second frame (`PS3RECOMP_ENG_TEX_REST=0`), constants and programs are taken from the stream
+  in runs. The run of these at 360p did not stand out from the ones before.
+- **Priorities:** `DES_PIN` takes `name=mask:nice`. Blocking on an empty SPURS queue naps 30 us instead of spinning.
+- **Cutting a frame** into several submissions (`VK_SUBMIT_CUT=64`): 40.0 fps against 41.3 in one piece, so it is off.
 - **Submitting and presenting** on a thread of their own (`VK_SUBMIT_THREAD=1`) was tried and is off: seconds at 14-25 fps.
 - **SPU loops made native:** the comparison and copy of the shader constants in the command dispatcher, and the buffer
   fills of the sound synthesizer. Each was compared with the lifted loop on the phone, 3,000 random states, no difference.

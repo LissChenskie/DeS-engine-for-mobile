@@ -20,6 +20,8 @@
 // Settings: as play.sh with DES_FPS=30, DES_MOVIES=0 (PS3_NO_SAIL: no FFmpeg on Android yet), full screen,
 // DES_SKIP_INTRO=1. A thread logs the process's peak and current resident memory (VmHWM / VmRSS) every
 // 10 s to the game log and to logcat (tag "DeS").
+#include <cerrno>
+#include <sys/resource.h>
 #include <android/log.h>
 #include <jni.h>
 #include <SDL.h>
@@ -33,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -40,6 +43,7 @@
 #include <string>
 
 int ds_boot_main(int argc, char** argv);
+extern "C" int vk_android_in_background(void);          // rsx_vulkan_backend.c
 extern "C" unsigned ppu_boot_frames_presented(void);   // boot_main.cpp: frames shown at a guest flip
 extern "C" void ps3_pad_touch_set(uint32_t buttons, uint32_t sticks);   // cellPad.c: port 0's touch source
 
@@ -178,7 +182,8 @@ void* pgo_thread(void*) {
 #endif
 
 // DES_PIN (des.ini; unset = default_pins): "name=mask;name=mask;..." -- every 2 s, each thread whose
-// name contains <name> is kept on the cores of the hex <mask> (bit n = core n). MAIN stands for the game's
+// name contains <name> is kept on the cores of the hex <mask> (bit n = core n); "mask:nice" also gives it that nice
+// value. MAIN stands for the game's
 // main thread (the first "Thread-3": the boot harness's guest thread has only its Java-given name).
 // For finding a placement on a phone: the game's main, character and graphics threads hand a frame to
 // one another and each is busy about half the time, which the scheduler spreads over the mid cores at
@@ -205,13 +210,19 @@ void pin_threads(const char* spec) {
             const char* eq = strchr(q, '=');
             if (!eq) break;
             const std::string name(q, eq - q);
-            const unsigned long mask = strtoul(eq + 1, nullptr, 16);
+            char* rest = nullptr;
+            const unsigned long mask = strtoul(eq + 1, &rest, 16);
             const bool hit = name == "MAIN" ? is_main : (strstr(comm, name.c_str()) != nullptr && !(is_main && name == "Thread-3"));
             if (hit && mask) {
                 cpu_set_t set;
                 CPU_ZERO(&set);
                 for (int c = 0; c < 32; c++) if (mask & (1ul << c)) CPU_SET(c, &set);
                 const int rc = sched_setaffinity(tid, sizeof set, &set);
+                if (rest && *rest == ':') {
+                    const int nice = atoi(rest + 1);
+                    errno = 0;
+                    if (getpriority(PRIO_PROCESS, (id_t)tid) != nice || errno) setpriority(PRIO_PROCESS, (id_t)tid, nice);
+                }
                 if (said < 24) { said++; fprintf(stderr, "[android] pin %s (tid %d) -> cores %lx%s\n", comm, tid, mask, rc ? " FAILED" : ""); }
                 break;
             }
@@ -224,7 +235,8 @@ void pin_threads(const char* spec) {
 
 // The placement for a phone of four slow and four fast cores (Exynos 9611: A53 + A73, capacity 369 / 874), used when
 // DES_PIN is not set: the threads that hand the frame to one another stay on the fast cores, the sound mixers and the
-// file streaming on the slow ones. synth2 is not among them: a voice block has a deadline a slow core would miss.
+// file streaming on the slow ones. All had one priority, and the frame's own chain -- HighGraphic, the SPU command
+// dispatcher, the drawing thread -- waited for a core up to a fifth of the time while others used it. synth2 is not among them: a voice block has a deadline a slow core would miss.
 // The SPU jobs may run anywhere. Measured on the Galaxy A51, heavy level: 24 -> 27.6 fps. DES_PIN=off = none.
 const char* default_pins() {
     long cap[8];
@@ -233,13 +245,49 @@ const char* default_pins() {
         snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
         FILE* f = fopen(p, "r");
         if (c == 8) { if (f) fclose(f); return f ? nullptr : cap[4] >= cap[0] * 3 / 2 && cap[0] == cap[3] && cap[4] == cap[7]
-            ? "MAIN=f0;HighGraphic=f0;Thread-2=f0;ChrIns=f0;_cellsurMix=0f;_sys_Mixer=0f;MOMixer=0f;MOStream=0f;AudioTrack=0f" : nullptr; }
+            ? "MAIN=f0:-10;HighGraphic=f0:-14;Thread-2=f0:-14;spu dispatch=f0:-14;ChrIns=f0:-8;_synth2=ff:-10;mali-cmar=ff:-12;vk submit=f0:-12;"
+              "_cellsurMix=0f;_sys_Mixer=0f;MOMixer=0f;MOStream=0f;AudioTrack=0f" : nullptr; }
         if (!f) return nullptr;
         const int ok = fscanf(f, "%ld", &cap[c]);
         fclose(f);
         if (ok != 1 || cap[c] <= 0) return nullptr;
     }
     return nullptr;
+}
+
+// The clock keeper (DES_KEEP_CLOCK=1, or a hex mask of cores). schedutil sets the clock of the four fast cores by the busiest
+// of them, and a frame here is a chain of threads that wait for one another: each core looks half busy, and on the Galaxy
+// A51 they ran at 1.7 of 2.3 GHz while the frame waited for them. This thread is always "running" on the last fast core,
+// so the clock stays up; it stands in WFE, where the core's clock is stopped until the timer's event 10,000 times a
+// second, and it is SCHED_IDLE, so any thread of the game takes the core from it at once.
+void* clock_keeper(void* arg) {
+    const unsigned mask = (unsigned)(uintptr_t)arg;
+    prctl(PR_SET_NAME, "clock keeper");
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c = 0; c < 32; c++) if (mask >> c & 1u) CPU_SET(c, &set);
+    const int ra = sched_setaffinity(0, sizeof set, &set);
+    sched_param sp = {};
+    const int rs = sched_setscheduler(0, SCHED_IDLE, &sp);
+    fprintf(stderr, "[android] clock keeper on cores %x: affinity %d, idle class %d\n", mask, ra, rs);
+    if (ra || rs) return nullptr;
+    for (;;) {
+        if (vk_android_in_background()) { usleep(300000); continue; }
+#if defined(__aarch64__)
+        for (int i = 0; i < 2000; i++) __asm__ volatile("wfe");
+#else
+        return nullptr;
+#endif
+    }
+}
+
+void start_clock_keeper() {
+    const char* e = getenv("DES_KEEP_CLOCK");
+    const unsigned v = e ? (unsigned)strtoul(e, nullptr, 16) : 0u;
+    if (!v) return;
+    const unsigned mask = v == 1u ? 0x80u : v;
+    pthread_t t;
+    if (!pthread_create(&t, nullptr, clock_keeper, (void*)(uintptr_t)mask)) pthread_detach(t);
 }
 
 void* pin_thread(void*) {
@@ -495,6 +543,7 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     if (pthread_create(&th, nullptr, rss_thread, nullptr) == 0) pthread_detach(th);
     if (pthread_create(&th, nullptr, hint_thread, nullptr) == 0) pthread_detach(th);
     if (pthread_create(&th, nullptr, pin_thread, nullptr) == 0) pthread_detach(th);
+    start_clock_keeper();
 
     char arg0[] = "DemonsSoulsRecomp";
     std::string a1 = eboot;

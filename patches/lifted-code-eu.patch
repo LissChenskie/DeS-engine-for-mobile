@@ -2942,7 +2942,23 @@ diff -ruN a/recompiled/ppu_recomp_060.cpp b/recompiled/ppu_recomp_060.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
-@@ -49258,6 +49261,24 @@
+@@ -14037,6 +14040,7 @@
+         goto loc_009FAE9C;
+ }
+ 
++extern "C" void des_frame_end_wait(void);   /* PORT PATCH frame-overlap */
+ void func_009FAF20(ppu_context* ctx) {
+     PPU_MM_SNAP
+         uint64_t _cs_23 = ctx->gpr[23];
+@@ -14095,6 +14099,7 @@
+         ctx->gpr[27] = ctx->gpr[3] | ctx->gpr[3];
+         { uint64_t a = (uint32_t)ctx->gpr[26]; uint64_t b = (uint32_t)ctx->gpr[0]; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 0)) | (cr_val << 0); }
+         if ((!((ctx->cr >> 2) & 1))) goto loc_009FB1E0;
++        des_frame_end_wait();   /* PORT PATCH frame-overlap (ppu_recomp_064.cpp) */
+         ctx->gpr[28] = vm_read32(ctx->gpr[30] + -0x7FBC);
+         ctx->gpr[9] = (int64_t)(int32_t)(0);
+         ctx->gpr[24] = vm_read32(ctx->gpr[30] + -0x7F48);
+@@ -49258,6 +49263,24 @@
  
  void func_00A17DD8(ppu_context* ctx) {
      PPU_MM_SNAP
@@ -3053,7 +3069,80 @@ diff -ruN a/recompiled/ppu_recomp_064.cpp b/recompiled/ppu_recomp_064.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
-@@ -33366,7 +33376,7 @@
+@@ -15182,7 +15192,49 @@
+         return;
+ }
+ 
++/* PORT PATCH (frame-overlap, not lifted code). The render thread ends a frame by asking the SPU command dispatcher for the
++ * end of the command stream (command 0x9023) and polls until the dispatcher has worked through everything queued: 6 ms of
++ * a 24 ms frame on a Galaxy A51. All it needs the address for is to write the flip there and to publish the stream; then
++ * it queues command 0x24, "go on". With DES_FRAME_OVERLAP=1 it queues 0x24 at once and starts the next frame, and the
++ * dispatcher's own host thread writes the flip and publishes the stream when it reaches that 0x24: the same two calls, at
++ * the same place in the stream. At most one frame end is open: the next one, and any other wait on the dispatcher's
++ * done word in this file and in func_009FAF20, first waits for it. */
++#include <atomic>
++#include <time.h>
++extern "C" uint64_t ppu_guest_call_ct(uint32_t code, uint32_t toc, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
++                                      uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
++static struct { std::atomic<uint32_t> open; uint32_t done_ea, gcm_ea, buffer, toc; } s_frame_end;
++static int des_overlap_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("DES_FRAME_OVERLAP"); on = e && *e == '1';
++                  if (on) fprintf(stderr, "[des] frame overlap on\n"); }
++    return on;
++}
++extern "C" void des_frame_end_wait(void)
++{
++    for (unsigned n = 0; s_frame_end.open.load(std::memory_order_acquire); n++) {
++        struct timespec ts = { 0, 50000 }; nanosleep(&ts, NULL);
++        if (n == 40000) fprintf(stderr, "[des] frame overlap: the last frame's end is still open after 2 s\n");
++    }
++}
++/* On the dispatcher's thread, before it runs command 0x24. */
++extern "C" void des_frame_end_run(void)
++{
++    if (!s_frame_end.open.load(std::memory_order_acquire)) return;
++    PPU_MM_SNAP
++    const uint32_t done = vm_read32(s_frame_end.done_ea), gcm = vm_read32(s_frame_end.gcm_ea);
++    if (!done) fprintf(stderr, "[des] frame overlap: no end address\n");
++    else {
++        vm_write32(gcm + 0x8, done - 88u);
++        ppu_guest_call_ct(0x00011510u, s_frame_end.toc, gcm, s_frame_end.buffer, 0, 0, 0, 0, 0, 0);   /* the flip */
++        vm_write32(gcm + 0x8, done);
++        ppu_guest_call_ct(0x000121A0u, s_frame_end.toc, gcm, 0, 0, 0, 0, 0, 0, 0);                    /* the flush */
++    }
++    s_frame_end.open.store(0, std::memory_order_release);
++}
+ void func_00ACC308(ppu_context* ctx) {
++    des_frame_end_wait();   /* PORT PATCH frame-overlap */
+     PPU_MM_SNAP
+         uint64_t _cs_23 = ctx->gpr[23];
+         uint64_t _cs_24 = ctx->gpr[24];
+@@ -15774,6 +15826,14 @@
+         ctx->gpr[0] = vm_read32(ctx->gpr[29] + 0x0);
+         { int64_t a = (int32_t)ctx->gpr[9]; int64_t b = (int64_t)0; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 0)) | (cr_val << 0); }
+         vm_write32(ctx->gpr[27] + 0x80, ctx->gpr[0]);
++        if (des_overlap_on()) {   /* PORT PATCH frame-overlap: see des_frame_end_run */
++            s_frame_end.done_ea = (uint32_t)ctx->gpr[26];
++            s_frame_end.gcm_ea = vm_read32(ctx->gpr[30] + -0x7FDC);
++            s_frame_end.buffer = vm_read8(ctx->gpr[24] + 0x1F);
++            s_frame_end.toc = (uint32_t)ctx->gpr[2];
++            s_frame_end.open.store(1, std::memory_order_release);
++            goto frame_overlap_go_on;
++        }
+         if ((!((ctx->cr >> 1) & 1))) goto loc_00ACCB28;
+ loc_00ACCB10:
+         ctx->gpr[3] = (int64_t)(int32_t)(0x1E);
+@@ -15797,6 +15857,7 @@
+         ctx->gpr[3] = vm_read32(ctx->gpr[29] + 0x0);
+         ctx->lr = 0x00ACCB5C; func_000121A0(ctx); DRAIN_TRAMPOLINE(ctx);
+         ctx->gpr[2] = vm_read64(ctx->gpr[1] + 0x28);
++frame_overlap_go_on:
+         ctx->gpr[29] = vm_read32(ctx->gpr[27] + 0x80);
+         ctx->gpr[0] = vm_read32(ctx->gpr[27] + 0x14);
+         { int64_t a = (int32_t)ctx->gpr[0]; int64_t b = (int32_t)ctx->gpr[29]; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 0)) | (cr_val << 0); }
+@@ -33366,7 +33427,7 @@
          ctx->gpr[3] = ctx->gpr[9] + (int64_t)(-28648);
          vm_write32(ctx->gpr[11] + 0x0, ctx->gpr[0]);
          vm_write32(ctx->gpr[1] + 0xC8, ctx->gpr[4]);
@@ -3062,7 +3151,7 @@ diff -ruN a/recompiled/ppu_recomp_064.cpp b/recompiled/ppu_recomp_064.cpp
          /* nop */;
          ctx->gpr[0] = (uint64_t)0 - ctx->gpr[29];
          { int64_t a = (int32_t)ctx->gpr[3]; int64_t b = (int64_t)0; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 0)) | (cr_val << 0); }
-@@ -34950,7 +34960,7 @@
+@@ -34950,7 +35011,7 @@
          ctx->gpr[3] = ctx->gpr[19] + (int64_t)(-28648);
          vm_write32(ctx->gpr[1] + 0x80, ctx->gpr[0]);
          vm_write32(ctx->gpr[31] + 0x0, ctx->gpr[9]);
@@ -3071,7 +3160,7 @@ diff -ruN a/recompiled/ppu_recomp_064.cpp b/recompiled/ppu_recomp_064.cpp
          /* nop */;
          { int64_t a = (int32_t)ctx->gpr[3]; int64_t b = (int64_t)0; uint32_t cr_val = ((a < b) ? 8 : (a > b) ? 4 : 2) | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 0)) | (cr_val << 0); }
          if (((ctx->cr >> 1) & 1)) goto loc_00ADCB04;
-@@ -35805,7 +35815,7 @@
+@@ -35805,7 +35866,7 @@
          ctx->gpr[3] = ctx->gpr[9] + (int64_t)(-28648);
          vm_write32(ctx->gpr[11] + 0x0, ctx->gpr[0]);
          vm_write32(ctx->gpr[1] + 0xC8, ctx->gpr[4]);
@@ -5017,7 +5106,7 @@ diff -ruN a/spu/spu_0000_at_01762380/spu_recomp.c b/spu/spu_0000_at_01762380/spu
 diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu_recomp.c
 --- a/spu/spu_0001_at_0176E300/spu_recomp.c
 +++ b/spu/spu_0001_at_0176E300/spu_recomp.c
-@@ -1,6 +1,116 @@
+@@ -1,6 +1,131 @@
  /* Auto-generated by spu_lifter.py -- do not edit by hand. */
  #include "spu_recomp.h"
  #include "spu_helpers.h"
@@ -5043,6 +5132,21 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
 +#include "spu_interp.h"   /* spu_lifted_lookup */
 +#define DES_DISPQ_BURST 256u
 +#define DES_DISPQ_IDLE 64u
++/* PORT PATCH: the dispatcher's thread gets a name of its own, so that android_main.cpp can tell it from the other
++ * "spu job" threads and give it a fast core and the frame's priority. */
++#if defined(__ANDROID__)
++#include <pthread.h>
++static void des_dispq_thread(void)
++{
++    static pthread_t named;
++    if (!pthread_equal(__atomic_load_n(&named, __ATOMIC_RELAXED), pthread_self())) {
++        __atomic_store_n(&named, pthread_self(), __ATOMIC_RELAXED);
++        pthread_setname_np(pthread_self(), "spu dispatch");
++    }
++}
++#else
++static void des_dispq_thread(void) {}
++#endif
 +static int des_dispq_native(spu_context* ctx, int entry);
 +static int des_dispq_on(void)
 +{
@@ -5134,7 +5238,7 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
  
  
  void spu_0001_at_0176E300_spu_func_00003010(spu_context* ctx) {
-@@ -1680,7 +1790,7 @@
+@@ -1680,7 +1805,7 @@
          spu_wrch(ctx, MFC_LSA, ctx->gpr[82]);
          spu_wrch(ctx, MFC_EAL, ctx->gpr[14]);
          ctx->gpr[6] = spu_il(180);
@@ -5143,15 +5247,26 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
          ctx->gpr[2] = spu_rdch(ctx, MFC_RdAtomicStat);
          ctx->gpr[76] = spu_ls_read128(ctx, 0x13400);
          ctx->gpr[10] = spu_ori(ctx->gpr[85], 0);
-@@ -1741,6 +1851,7 @@
+@@ -1726,7 +1851,9 @@
+         ctx->stop_code = 0x850u; ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); return;
+ }
+ 
++void des_frame_end_run(void);   /* PORT PATCH frame-overlap (ppu_recomp_064.cpp) */
+ void spu_0001_at_0176E300_spu_func_000047F0(spu_context* ctx) {
++        des_frame_end_run();
+         ctx->gpr[3] = spu_ila(0x13380);
+         /* nop */;
+         ctx->gpr[4] = spu_ila(0x13500);
+@@ -1741,6 +1868,8 @@
  }
  
  void spu_0001_at_0176E300_spu_func_00004808(spu_context* ctx) {
++        des_dispq_thread();
 +        if (des_dispq_on() && des_dispq_native(ctx, 1)) return;   /* PORT PATCH fix 112 */
          ctx->gpr[5] = spu_andi(ctx->gpr[5], 255);
          ctx->gpr[3] = spu_ila(0x13340);
          ctx->gpr[4] = spu_ila(0x13380);
-@@ -2456,7 +2567,9 @@
+@@ -2456,7 +2585,9 @@
  
  void spu_0001_at_0176E300_spu_func_00005120(spu_context* ctx) {
          /* branch hint (ignored) */;
@@ -5162,7 +5277,7 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
          spu_wrch(ctx, SPU_WrEventAck, ctx->gpr[5]);
          ctx->gpr[60] = spu_rotqbyi(ctx->gpr[4], 8);
          ctx->gpr[59] = spu_shlqbyi(ctx->gpr[60], 4);
-@@ -6801,7 +6914,64 @@
+@@ -6801,7 +6932,64 @@
          { SPU_DIRECT(ctx, 0x8E18, spu_0001_at_0176E300_spu_func_00008E18); }
  }
  
@@ -5227,7 +5342,7 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
  loc_00008E18:
          ctx->gpr[17] = spu_ai(ctx->gpr[22], -64);
          ctx->gpr[42] = spu_rotqmbii(ctx->gpr[56], -4);
-@@ -9711,7 +9881,34 @@
+@@ -9711,7 +9899,34 @@
          { SPU_DIRECT(ctx, 0xB6F0, spu_0001_at_0176E300_spu_func_0000B6F0); }
  }
  
@@ -5262,12 +5377,87 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
  loc_0000B6F0:
          ctx->gpr[79] = spu_il(8);
          ctx->gpr[43] = spu_ls_read128(ctx, ctx->gpr[16]._u32[0] + 0x0);
-@@ -18487,3 +18684,427 @@
+@@ -18487,3 +18702,510 @@
      for (const spu_func_entry* e = spu_function_table; e->func; ++e)
          spu_register_function(e->addr, e->func);
  }
 +
 +/* GENERATED by gen_dispq.py from this file's own lifted functions -- see the PORT PATCH note above. */
++/* PORT PATCH (dispq-fast): the two commands that make up most of the queue set one value each: 0x4958 a register of the
++ * state table and its dirty bit, 0x49C0 a texture unit's register and its dirty word. The loop fetched, copied and
++ * acknowledged a 16-byte entry with half a dozen emulated channel and MFC operations for each. Here every such entry but
++ * the last one waiting is taken straight from guest memory: the same stores to local store, in the same order. The last
++ * goes the old way, and leaves the registers, the cursor's PUT and everything else as they always were.
++ * An entry below the producer is final (see above); when the producer has wrapped, the jump command ends the run.
++ * Returns the entries taken. DES_DISPQ_FAST=0: off. */
++extern uint8_t* vm_base;
++static inline void des_dispq_set_reg(uint8_t* ls, const uint8_t* e, uint32_t w1)
++{   /* 0x4958 */
++    uint32_t t; memcpy(&t, ls + 0x13390, 4); const uint32_t base = __builtin_bswap32(t);
++    memcpy(ls + ((base + w1 * 4u + 10320u) & 0x3FFFCu), e + 8, 4);
++    memcpy(&t, ls + 0x133A0, 4);
++    uint8_t* const d = ls + (__builtin_bswap32(t) & 0x3FFF0u);
++    const uint8_t* const b = ls + 0x12D60u + (w1 & 240u);
++    uint8_t m[16];                       /* shufb(b, b, entry's words 1 2 3 0, each & 15) */
++    for (int j = 0; j < 4; j++) {
++        m[j * 4] = m[j * 4 + 1] = m[j * 4 + 2] = b[0];
++        m[j * 4 + 3] = b[e[((j + 1) & 3) * 4 + 3] & 15u];
++    }
++    uint64_t x[2], y[2]; memcpy(x, d, 16); memcpy(y, m, 16);
++    x[0] |= y[0]; x[1] |= y[1]; memcpy(d, x, 16);
++}
++static inline void des_dispq_set_tex(uint8_t* ls, const uint8_t* e, uint32_t w1)
++{   /* 0x49C0, 0x4A08 */
++    uint32_t t; memcpy(&t, ls + 0x13390, 4); const uint32_t base = __builtin_bswap32(t);
++    memcpy(&t, e + 8, 4);
++    memcpy(ls + ((base + (w1 * 24u + __builtin_bswap32(t)) * 4u + 10672u) & 0x3FFFCu), e + 12, 4);
++    memcpy(&t, ls + 0x133A0, 4);
++    static const uint8_t one[16] = { 0,0,0,1, 0,0,0,1, 0,0,0,1, 0,0,0,1 };
++    memcpy(ls + (((w1 & 16u) + __builtin_bswap32(t) + 16u) & 0x3FFF0u), one, 16);
++}
++static int des_dispq_fast_mode(void)
++{
++    static int m = -1;
++    if (m < 0) { const char* e = getenv("DES_DISPQ_FAST"); m = e && e[0] >= '0' && e[0] <= '1' ? e[0] - '0' : 1; }
++    return m;
++}
++static unsigned des_dispq_fast(spu_context* ctx)
++{
++    uint8_t* const ls = ctx->ls;
++    const uint32_t ctl = des_dispq_ls32(ctx, 0x1348C) & ~127u;   /* the control line holds its own address */
++    uint32_t c = des_dispq_ls32(ctx, 0x13400);
++    if (!ctl || !c || (c & 15u) || g_spu_ls_watch_n || !vm_base) return 0;
++    uint32_t p; __atomic_load((const uint32_t*)(vm_base + ctl), &p, __ATOMIC_ACQUIRE); p = __builtin_bswap32(p);
++    if (p == c || !p || (p & 15u)) return 0;
++    const uint32_t table = ctx->gpr[84]._u32[0];
++    unsigned n = 0, set = 0;
++    uint32_t last = 0;
++    int plain = -1;
++    while (n < 512u) {
++        const uint32_t next = c + 16u;
++        if (next == p) break;                          /* the last one waiting */
++        const uint8_t* const e = vm_base + c;
++        const uint32_t t = (uint32_t)e[3] - 1u;        /* the command is the word's low byte */
++        if (t > 36u) break;
++        const uint32_t pc = des_dispq_ls32(ctx, (table + t * 4u) & 0x3FFFCu);
++        uint32_t w1; memcpy(&w1, e + 4, 4); w1 = __builtin_bswap32(w1);
++        if (pc != 0x4958u && pc != 0x49C0u) break;
++        if (plain < 0)
++            plain = des_dispq_plain(ctx, 0x4958u, spu_0001_at_0176E300_spu_func_00004958) &&
++                    des_dispq_plain(ctx, 0x49C0u, spu_0001_at_0176E300_spu_func_000049C0);
++        if (!plain) break;
++        if (pc == 0x4958u) { des_dispq_set_reg(ls, e, w1); set = 1; }
++        else des_dispq_set_tex(ls, e, w1);
++        last = c; c = next; n++;
++    }
++    if (n) {
++        memcpy(ls + 0x13560, vm_base + last, 16);
++        const uint32_t v = __builtin_bswap32(c); memcpy(ls + 0x13400, &v, 4);
++        if (set) ctx->gpr[80] = spu_ls_read128(ctx, 0x133A0);
++        ctx->gpr[81] = spu_andi(ctx->gpr[83], 255);
++    }
++    return n;
++}
 +static int des_dispq_native(spu_context* ctx, int entry)
 +{
 +    int32_t si_4818 = 0, si_4734 = 0;
@@ -5306,6 +5496,14 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
 +        { ctx->pc = ctx->gpr[0]._u32[0]; if (ctx->host_depth == 0) g_spu_trampoline_fn = spu_indirect_branch; return 1; }
 +    des_dispq_impossible(ctx, 0x4808); return 1;   /* fell off 00004808 */
 +L_4618:
++    if (bt_mode != 3) {
++        static unsigned long long s_fast, s_calls;
++        const int fm = des_dispq_fast_mode();
++        const unsigned k = fm == 1 ? des_dispq_fast(ctx) : 0;
++        static int st = -1; if (st < 0) st = getenv("DES_DISPQ_FAST_STATS") != NULL;
++        if (st) { s_fast += k; if ((++s_calls & 0xFFFFFu) == 0)
++            fprintf(stderr, "[dispq-fast] %llu entries at once, %llu one by one\n", s_fast, s_calls); }
++    }
 +    bt_skip = bt_verify = 0;
 +    if (bt_mode && bt_ok) {
 +        const uint32_t c = des_dispq_ls32(ctx, 0x13400);
@@ -6479,7 +6677,7 @@ diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu
  loc_00002C20:
          ctx->gpr[30] = spu_fa(ctx->gpr[9], ctx->gpr[5]);
          ctx->gpr[32] = spu_ls_read128(ctx, ctx->gpr[7]._u32[0] + 0x0);
-@@ -7215,7 +7849,238 @@
+@@ -7215,7 +7849,270 @@
          { SPU_DIRECT(ctx, 0x63C8, spu_0010_at_0181A180_spu_func_000063C8); }
  }
  
@@ -6564,7 +6762,39 @@ diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu
 +    __asm__ volatile("mrs %0, fpcr" : "=r"(csr64));
 +    const uint64_t csr = csr64, win = (csr & ~(uint64_t)((3u << 22) | (1u << 24))) | mode;
 +    __asm__ volatile("msr fpcr, %0" :: "r"(win) : "memory");
-+    for (i = 0; i < k; i++) {
++    i = 0;
++    /* PORT PATCH: four passes at once while neither bus wraps and the samples are not among the lines written; the test for
++     * the exact pass is made once for all four, before anything is stored, and a hit leaves them to the loop below. */
++    while (k - i >= 4u) {
++        const uint32_t q1 = (a6 + 0x1000u) & (SPU_LS_MASK & ~15u), qc = (a6 + 0xC00u) & (SPU_LS_MASK & ~15u);
++        const uint32_t sa = a7 & (SPU_LS_MASK & ~3u);
++        if (q1 + 64u > SPU_LS_MASK || qc + 64u > SPU_LS_MASK || sa + 16u > SPU_LS_MASK ||
++            (sa + 16u > q1 && sa < q1 + 64u) || (sa + 16u > qc && sa < qc + 64u)) break;
++        const uint32x4_t s = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(ls + sa)));
++        uint8x16x4_t b1 = vld1q_u8_x4(ls + q1), b2 = vld1q_u8_x4(ls + qc);
++        uint32x4_t p0 = vreinterpretq_u32_u8(vrev32q_u8(b1.val[0])), p1 = vreinterpretq_u32_u8(vrev32q_u8(b1.val[1]));
++        uint32x4_t p2 = vreinterpretq_u32_u8(vrev32q_u8(b1.val[2])), p3 = vreinterpretq_u32_u8(vrev32q_u8(b1.val[3]));
++        uint32x4_t c0 = vreinterpretq_u32_u8(vrev32q_u8(b2.val[0])), c1 = vreinterpretq_u32_u8(vrev32q_u8(b2.val[1]));
++        uint32x4_t c2 = vreinterpretq_u32_u8(vrev32q_u8(b2.val[2])), c3 = vreinterpretq_u32_u8(vrev32q_u8(b2.val[3]));
++        __asm__ volatile("fmla %0.4s, %8.4s, %9.s[0]\n\tfmla %1.4s, %8.4s, %9.s[1]\n\t"
++                         "fmla %2.4s, %8.4s, %9.s[2]\n\tfmla %3.4s, %8.4s, %9.s[3]\n\t"
++                         "fmla %4.4s, %10.4s, %9.s[0]\n\tfmla %5.4s, %10.4s, %9.s[1]\n\t"
++                         "fmla %6.4s, %10.4s, %9.s[2]\n\tfmla %7.4s, %10.4s, %9.s[3]"
++                         : "+w"(p0), "+w"(p1), "+w"(p2), "+w"(p3), "+w"(c0), "+w"(c1), "+w"(c2), "+w"(c3)
++                         : "w"(g1), "w"(s), "w"(g2));
++        const uint32x4_t top = vmaxq_u32(vmaxq_u32(vmaxq_u32(vandq_u32(p0, absm), vandq_u32(p1, absm)),
++                                                   vmaxq_u32(vandq_u32(p2, absm), vandq_u32(p3, absm))),
++                                         vmaxq_u32(vmaxq_u32(vandq_u32(c0, absm), vandq_u32(c1, absm)),
++                                                   vmaxq_u32(vandq_u32(c2, absm), vandq_u32(c3, absm))));
++        if (__builtin_expect(vmaxvq_u32(top) > 0x7F7FFFFEu, 0)) break;
++#define SPU0010_FZ(v) vrev32q_u8(vreinterpretq_u8_u32(vandq_u32(v, vtstq_u32(v, em))))   /* exponent 0: +0 */
++        b1.val[0] = SPU0010_FZ(p0); b1.val[1] = SPU0010_FZ(p1); b1.val[2] = SPU0010_FZ(p2); b1.val[3] = SPU0010_FZ(p3);
++        b2.val[0] = SPU0010_FZ(c0); b2.val[1] = SPU0010_FZ(c1); b2.val[2] = SPU0010_FZ(c2); b2.val[3] = SPU0010_FZ(c3);
++#undef SPU0010_FZ
++        vst1q_u8_x4(ls + q1, b1); vst1q_u8_x4(ls + qc, b2);
++        a6 += 64u; a7 += 16u; i += 4u;
++    }
++    for (; i < k; i++) {
 +        const uint32_t q1 = (a6 + 0x1000u) & (SPU_LS_MASK & ~15u), qc = (a6 + 0xC00u) & (SPU_LS_MASK & ~15u);
 +        uint32_t w; memcpy(&w, ls + (a7 & (SPU_LS_MASK & ~3u)), 4);                    /* r48 (splat) */
 +        const uint32x4_t s = vdupq_n_u32(SPU_BSWAP32(w));
@@ -6718,7 +6948,7 @@ diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu
  loc_000063C8:
          ctx->gpr[8] = spu_ai(ctx->gpr[8], 1);
          ctx->gpr[52] = spu_ls_read128(ctx, ctx->gpr[7]._u32[0] + 0x0);
-@@ -7233,6 +8098,7 @@
+@@ -7233,6 +8130,7 @@
          spu_ls_write128(ctx, ctx->gpr[6]._u32[0] + 0xC00, ctx->gpr[46]);
          ctx->gpr[6] = spu_ai(ctx->gpr[6], 16);
          if (ctx->gpr[45]._u32[0] == 0) goto loc_000063C8;
