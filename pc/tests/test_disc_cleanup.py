@@ -480,7 +480,7 @@ class WindowsTrash(unittest.TestCase):
 
 VECTORS = Path(__file__).parent / 'eligibility_vectors.txt'
 HEADER = ("# Golden vectors for disc_cleanup.delete_eligible(): this Python test gives\n"
-          "# the same reasons. Regenerate with: python3 mac/tests/test_disc_cleanup.py --regen-vectors\n"
+          "# the same reasons. Regenerate with: python3 pc/tests/test_disc_cleanup.py --regen-vectors\n"
           "# name, kind, path, realpath, size, mtime_ns, dev, ino, deleted, verified, kit | exists, is_file, is_symlink,\n"
           "# is_reparse, size, mtime_ns, dev, ino, realpath, locked, mounted, network, readonly | expected reasons (- = none)\n")
 KIT = '/home/u/DemonsSouls'
@@ -546,7 +546,7 @@ def vector_rows():
 class EligibilityVectors(unittest.TestCase):
     def test_vectors_file_is_current(self):
         self.assertEqual(VECTORS.read_text(encoding='utf-8'), HEADER + '\n'.join(vector_rows()) + '\n',
-                         'regenerate: python3 mac/tests/test_disc_cleanup.py --regen-vectors')
+                         'regenerate: python3 pc/tests/test_disc_cleanup.py --regen-vectors')
 
     def test_expected_reasons_are_sane(self):
         by = {r.split('\t')[0]: r.split('\t')[-1] for r in vector_rows()}

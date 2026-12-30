@@ -64,7 +64,7 @@ option(DS_LIFT_OPT "Optimise the lifted PPU code with tools/lift_opt.py" ${DS_LI
 # The passes added for Android (NOTES fix 240: vscr, vbyte, neon, nan, tail) are its default only; native Linux keeps the
 # set it was tested with until they have been checked there.
 if(ANDROID)
-    set(DS_LIFT_OPT_PASSES_DEFAULT "drain,mem,direct,so,cs,cr,noalias,vscr,vbyte,neon,nan,tail")
+    set(DS_LIFT_OPT_PASSES_DEFAULT "drain,mem,direct,so,cs,cr,noalias,vscr,vbyte,neon,nan,tail,regs")
 elseif(CMAKE_HOST_WIN32 AND WIN32)   # without noalias: with `__restrict ctx` the clang-cl build hangs at the first guest calls (fix 324)
     set(DS_LIFT_OPT_PASSES_DEFAULT "drain,mem,so,cs,cr")
 else()
@@ -78,11 +78,11 @@ if(DS_LIFT_OPT)
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     file(GLOB DS_LIFT_OPT_IN CONFIGURE_DEPENDS "${RECOMP_DIR}/*")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DS_LIFT_OPT_IN} "${DS_LIFT_OPT_SCRIPT}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DS_LIFT_OPT_IN} "${DS_LIFT_OPT_SCRIPT}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/lift_regs.py")
     set(DS_LIFT_OPT_DIR "${CMAKE_BINARY_DIR}/lift_opt")
-    # A Windows host runs it in one process: multiprocessing's workers died there at start-up (NOTES fix 240).
+    # Python 3.14 on a Windows host runs it in one process: multiprocessing's workers died there at start-up (NOTES fix 240).
     set(DS_LIFT_OPT_JOBS)
-    if(CMAKE_HOST_WIN32)
+    if(CMAKE_HOST_WIN32 AND Python3_VERSION VERSION_GREATER_EQUAL 3.14)
         set(DS_LIFT_OPT_JOBS -j 1)
     endif()
     execute_process(COMMAND "${Python3_EXECUTABLE}" "${DS_LIFT_OPT_SCRIPT}" "${RECOMP_DIR}" "${DS_LIFT_OPT_DIR}"
@@ -225,7 +225,24 @@ if(PORT_ENABLE_SPU AND PORT_SPU_INPUTS)
     list(APPEND SPU_SOURCES ${SPU_GENERATED_SOURCES}
          "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
 elseif(PORT_ENABLE_SPU)
+    # DS_SPU_REGS: the images with their programs as regions, registers in NEON (tools/spu_regs.py, a copy in the build folder).
+    option(DS_SPU_REGS "Compile the SPU images through tools/spu_regs.py" ${ANDROID})
+    if(DS_SPU_REGS)
+        file(GLOB DS_SPU_IN CONFIGURE_DEPENDS "${SPU_DIR}/*/spu_recomp.c")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DS_SPU_IN} "${CMAKE_CURRENT_SOURCE_DIR}/../tools/spu_regs.py")
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/spu_regs.py" "${SPU_DIR}" "${CMAKE_BINARY_DIR}/spu_opt"
+                        RESULT_VARIABLE DS_SPU_RC OUTPUT_VARIABLE DS_SPU_OUT ERROR_VARIABLE DS_SPU_ERR)
+        if(NOT DS_SPU_RC EQUAL 0)
+            message(FATAL_ERROR "tools/spu_regs.py failed:\n${DS_SPU_OUT}${DS_SPU_ERR}")
+        endif()
+        message(STATUS "SPU regions:\n${DS_SPU_OUT}")
+        set(SPU_DIR "${CMAKE_BINARY_DIR}/spu_opt")
+    endif()
     file(GLOB SPU_LIFTED CONFIGURE_DEPENDS "${SPU_DIR}/*/spu_recomp.c")
+    if(DS_SPU_REGS)
+        set_property(SOURCE ${SPU_LIFTED} APPEND PROPERTY COMPILE_OPTIONS -fno-slp-vectorize -w)
+    endif()
     if(SPU_LIFTED)
         list(LENGTH SPU_LIFTED SPU_IMAGE_COUNT)
         message(STATUS "Lifted SPU:      ${SPU_IMAGE_COUNT} image(s)")

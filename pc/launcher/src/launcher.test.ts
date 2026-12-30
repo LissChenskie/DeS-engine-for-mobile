@@ -121,7 +121,7 @@ describe("numberSteps", () => {
 
 describe("REPORT.bat", () => {
   it("ends before the network-folder message, with CRLF lines", async () => {
-    // (vite does not serve a .bat; the tests run in mac/launcher)
+    // (vite does not serve a .bat; the tests run in pc/launcher)
     const fs = await import("node:fs" as string);
     const report: string = fs.readFileSync("../../REPORT.bat", "utf8");
     const body = report.slice(report.indexOf("\n:ds_local"), report.indexOf("\n:ds_unc_failed"));

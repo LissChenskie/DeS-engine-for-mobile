@@ -1,6 +1,6 @@
 /* Demon's Souls mod menu: the save backup that must happen before the first persistent edit of a session
  * (project/ds_modmenu.cpp). Header-only, C++17 std::filesystem, no guest access, no host calls: unit-tested against a
- * temp dir in mac/tests/test_modmenu_ui.cpp (no real saves).
+ * temp dir in pc/tests/test_modmenu_ui.cpp (no real saves).
  *
  * Where the saves live: <gamedata>/dev_hdd0/home/00000001/savedata/<title folder>/  (cellSaveData; <gamedata> is
  * PS3_GAMEDATA_ROOT, else ./gamedata; the US disc's folder is BLUS30443DEMONSS005). The backup copies the title's

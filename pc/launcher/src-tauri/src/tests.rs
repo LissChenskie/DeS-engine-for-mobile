@@ -81,7 +81,7 @@ fn a_checkout_is_recognised() {
     fs::write(&play, "BIN=\"$D/port/build/DemonsSoulsRecomp\"\n").unwrap();
     assert!(is_port_checkout(&root));
     // the repository the launcher is built from
-    let own = own_repo().expect("mac/launcher sits in the port's checkout");
+    let own = own_repo().expect("pc/launcher sits in the port's checkout");
     assert!(own.join(platform::play_script()).is_file());
     fs::remove_dir_all(&root).unwrap();
 }

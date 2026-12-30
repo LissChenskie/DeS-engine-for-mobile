@@ -2,7 +2,7 @@
 # launcher on its own as DemonsSoulsLauncher-Windows.exe (setup/update.py's launcher step puts it into git
 # clones). They hold no game code: the game is still built on each player's PC from their own disc.
 # Windows has two launchers, both this repo's own programs, built here so the exes carry no paths or names from
-# anyone's PC: DemonsSoulsLauncher.exe = the Tauri launcher (mac/launcher: setup and updates in its window,
+# anyone's PC: DemonsSoulsLauncher.exe = the Tauri launcher (pc/launcher: setup and updates in its window,
 # gui_design.md Phase 1) and DemonsSoulsLauncher-classic.exe = project/launcher (every option; the fallback when
 # WebView2 is missing). Runs when a release is published, or by hand for an existing tag.
 name: Release downloads
@@ -27,7 +27,7 @@ jobs:
       CARGO_TERM_COLOR: never
     defaults:
       run:
-        working-directory: mac/launcher
+        working-directory: pc/launcher
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +36,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: mac/launcher/package-lock.json
+          cache-dependency-path: pc/launcher/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Stamp the release tag into the launcher's version (a local build says "dev")
@@ -90,7 +90,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: launcher-windows
-          path: mac/launcher/out/DemonsSoulsLauncher.exe
+          path: pc/launcher/out/DemonsSoulsLauncher.exe
           if-no-files-found: error
 
   assets:
@@ -138,7 +138,7 @@ jobs:
           git archive --format=zip --prefix=src/ -o src.zip HEAD   # HEAD = the tag checked out above
           if ($LASTEXITCODE) { exit 1 }
           @'
-          # DemonsSoulsRecomp-<tag>-Windows.zip: no linux/ (except the pad map) or mac/; DemonsSoulsLauncher.exe (Tauri)
+          # DemonsSoulsRecomp-<tag>-Windows.zip: no pc/ (the launcher's source); DemonsSoulsLauncher.exe (Tauri)
           # and DemonsSoulsLauncher-classic.exe added. setup/update.py looks for this name.
           # Every file is dated a day back: ZIP times have no time zone, and this runner's UTC times unpacked hours
           # in the FUTURE west of UTC, which sent CMake into a re-run loop ("build.ninja still dirty after 100 tries").
@@ -150,10 +150,10 @@ jobs:
           launcher = open('tauri/DemonsSoulsLauncher.exe', 'rb').read()
           classic = open('out/DemonsSoulsLauncher-classic.exe', 'rb').read()
           assert b'WebView2' in launcher and b'WebView2' not in classic   # copy_to_root.cmake's test
-          PAD_MAP = 'linux/native/input.toml'   # android/push_game.sh pushes it from every download
+          PAD_MAP = 'android/input.toml'   # android/push_game.sh pushes it from every download
           plats = {
               'Windows': ('DemonsSoulsRecomp-%s-Windows.zip' % tag,
-                          lambda p: p == PAD_MAP or not p.startswith(('linux/', 'mac/'))),
+                          lambda p: not p.startswith('pc/')),
           }
           for plat, (name, keep) in plats.items():
               top = 'DemonsSoulsRecomp-%s-%s/' % (tag, plat)
@@ -180,8 +180,8 @@ jobs:
               missing = [m for m in must + ['patches/ps3recomp-local.patch', 'patches/lifted-code.patch', 'VERSION']
                          if m not in rel]
               assert not missing, (plat, missing)
-              wrong = ('linux/', 'mac/')
-              assert not [r for r in rel if r.startswith(wrong) and r != PAD_MAP], plat
+              wrong = 'pc/'
+              assert PAD_MAP in rel and not [r for r in rel if r.startswith(wrong)], plat
               print('%-8s %-45s %5d files, dated %s' % (plat, name, len(names), when))
           '@ | Set-Content platform_zips.py
           python platform_zips.py

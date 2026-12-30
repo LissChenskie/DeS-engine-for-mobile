@@ -1,12 +1,12 @@
 // Android entry point: SDLActivity loads libmain.so and calls SDL_main on its "SDLThread". This does what
-// linux/native/play.sh does before it starts the game -- the environment, the HDD1 cache wipe, the log
+// PLAY.bat does before it starts the game -- the environment, the HDD1 cache wipe, the log
 // files -- and then runs the boot harness's main (runtime/ppu/tests/boot_main.cpp, compiled with
 // main=ds_boot_main for this build) on the EBOOT.
 //
 // Everything lives in the app's external files folder, /sdcard/Android/data/<package>/files (no storage
 // permission needed; adb push puts the game there):
 //
-//   files/game/PS3_GAME/USRDIR/EBOOT.elf   the game, from your own disc (linux/native/build.sh game decrypt);
+//   files/game/PS3_GAME/USRDIR/EBOOT.elf   the game, from your own disc (SETUP.bat game decrypt);
 //                                          else /sdcard/DemonsSoulsRecomp/game (android/termux_build.sh)
 //                                          or the app's folder on an SD card (GameStorage.java)
 //   files/hdd0 hdd1 gamedata no_flash      the console's drives and the saves (made here when missing)
@@ -20,6 +20,7 @@
 // Settings: as play.sh with DES_FPS=30, DES_MOVIES=0 (PS3_NO_SAIL: no FFmpeg on Android yet), full screen,
 // DES_SKIP_INTRO=1. A thread logs the process's peak and current resident memory (VmHWM / VmRSS) every
 // 10 s to the game log and to logcat (tag "DeS").
+#include "ps3emu/ab_test.h"
 #include <cerrno>
 #include <sys/resource.h>
 #include <android/log.h>
@@ -237,7 +238,12 @@ void pin_threads(const char* spec) {
 // DES_PIN is not set: the threads that hand the frame to one another stay on the fast cores, the sound mixers and the
 // file streaming on the slow ones. All had one priority, and the frame's own chain -- HighGraphic, the SPU command
 // dispatcher, the drawing thread -- waited for a core up to a fifth of the time while others used it. synth2 is not among them: a voice block has a deadline a slow core would miss.
-// The SPU jobs may run anywhere. Measured on the Galaxy A51, heavy level: 24 -> 27.6 fps. DES_PIN=off = none.
+// The SPU jobs may run anywhere. Each of the four threads of the frame has a fast core of its own (game logic 7, render
+// thread 6, drawing 5, dispatcher 4): on a shared mask the scheduler put two of them on one core while another core was idle.
+// Measured on the Galaxy A51, heavy level, 360p: 36.7 -> 45.9 fps (one run each). DES_PIN=off = none.
+// The physics thread has no core of its own: the game logic sleeps while it steps (31 of 75 ms in Boletaria), so it shares that
+// one, or takes the drawing thread's. ChrInsMan hands work to ChrProxy 1,500 times a second without waiting for it: on one
+// core each handover put it off the core, and the game logic waits for ChrInsMan at the end of the frame.
 const char* default_pins() {
     long cap[8];
     for (int c = 0; c < 9; c++) {
@@ -245,8 +251,9 @@ const char* default_pins() {
         snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
         FILE* f = fopen(p, "r");
         if (c == 8) { if (f) fclose(f); return f ? nullptr : cap[4] >= cap[0] * 3 / 2 && cap[0] == cap[3] && cap[4] == cap[7]
-            ? "MAIN=f0:-10;HighGraphic=f0:-14;Thread-2=f0:-14;spu dispatch=f0:-14;ChrIns=f0:-8;_synth2=ff:-10;mali-cmar=ff:-12;vk submit=f0:-12;"
-              "_cellsurMix=0f;_sys_Mixer=0f;MOMixer=0f;MOStream=0f;AudioTrack=0f" : nullptr; }
+            ? "MAIN=80:-14;Havok=a0:-14;ChrProxy=60:-12;ChrIns=80:-12;HighGraphic=40:-14;FXHG=40:-8;Thread-2=20:-14;spu dispatch=10:-14;_synth2=f0:-6;"
+              "mali-cmar=3f:-12;vk submit=30:-12;"
+              "cellAudio mix=0f;_cellsurMix=0f;_sys_Mixer=0f;MOMixer=0f;MOStream=0f;AudioTrack=0f" : nullptr; }
         if (!f) return nullptr;
         const int ok = fscanf(f, "%ld", &cap[c]);
         fclose(f);
@@ -297,7 +304,8 @@ void* pin_thread(void*) {
         if (spec) fprintf(stderr, "[android] four slow and four fast cores: %s\n", spec);
     }
     if (!spec || !strchr(spec, '=')) return nullptr;
-    for (;;) { pin_threads(spec); sleep(2); }
+    const char* const other = getenv("DES_PIN_B");   /* DES_AB=pins: this one against it */
+    for (;;) { pin_threads(other && ps3_ab(PS3_AB_PINS) ? other : spec); sleep(other ? 1 : 2); }
     return nullptr;
 }
 
@@ -413,7 +421,7 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     fprintf(stderr, "[android] game files: %s\n", G.c_str());
     const std::string eboot = G + "/PS3_GAME/USRDIR/EBOOT.elf";
     if (!exists(eboot)) {
-        fprintf(stderr, "no %s: adb push your game/ folder (from linux/native/build.sh) there first\n", eboot.c_str());
+        fprintf(stderr, "no %s: adb push your game/ folder (from SETUP.bat) there first\n", eboot.c_str());
         LOGE("no %s", eboot.c_str());
         return 1;
     }
@@ -496,7 +504,7 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     def("PS3_VERBOSE", "0");
     clear_unset_markers();
     // DES_FPS: 30 (the console's), 60 (the 60 fps patch), unlimited, or a whole number 31-240 -- as PLAY.bat's
-    // custom rate and mac/play.sh: vblanks at twice the rate, the game's clock scaled to match (at most
+    // custom rate: vblanks at twice the rate, the game's clock scaled to match (at most
     // 200 %), DES_MAX_FPS above 60. For 60 and a custom rate the window also tells Android its frame rate
     // (DES_ANDROID_FRAME_RATE, rsx_vulkan_backend.c), so 40 fps gets a 120 Hz panel.
     if (const char* fps = getenv("DES_FPS")) {

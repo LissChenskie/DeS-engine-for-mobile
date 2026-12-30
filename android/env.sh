@@ -59,7 +59,7 @@ if [ "$DES_HOST_OS" = darwin ] && [ -z "${JAVA_HOME:-}" ]; then
 fi
 # How the lifted code is made on this system (for the messages).
 case $DES_HOST_OS in
-  darwin)  DES_LIFT_HINT="mac/rebuild.sh venv game decrypt toolkit lift" ;;
+  darwin)  DES_LIFT_HINT="setup/setup.py" ;;
   windows) DES_LIFT_HINT="SETUP.bat" ;;
-  *)       DES_LIFT_HINT="linux/native/build.sh venv game decrypt toolkit lift" ;;
+  *)       DES_LIFT_HINT="setup/setup.py" ;;
 esac

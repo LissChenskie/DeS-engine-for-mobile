@@ -82,7 +82,7 @@ def main():
     files = []
     with tarfile.open(fileobj=io.BytesIO(raw)) as t:
         for m in t.getmembers():
-            if not m.isfile() or m.name.startswith(('linux/', 'mac/', '.github/')):
+            if not m.isfile() or m.name.startswith(('pc/', '.github/')):
                 continue
             files.append((m.name, t.extractfile(m).read()))
     files.append(('VERSION', (label + '\n').encode()))

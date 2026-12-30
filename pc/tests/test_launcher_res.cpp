@@ -1,7 +1,7 @@
 // Tests for project/launcher/launcher_res.h: the Windows launcher's resolution table, the launcher.ini load/save
 // rules (res_id / res_q / res_scale, old and new launchers), the picture options and the environment they make.
 // The header has no Win32 in it, so this builds anywhere:
-//   c++ -std=c++17 -Wall -Wextra -I project/launcher mac/tests/test_launcher_res.cpp -o test_launcher_res
+//   c++ -std=c++17 -Wall -Wextra -I project/launcher pc/tests/test_launcher_res.cpp -o test_launcher_res
 #include "launcher_res.h"
 
 #include <cstdio>

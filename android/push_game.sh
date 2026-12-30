@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copies your game files (game/, from linux/native/build.sh game decrypt) to the phone over adb, into the
+# Copies your game files (game/, from SETUP.bat) to the phone over adb, into the
 # app's own external folder: /sdcard/Android/data/io.github.timboat.desrecomp/files/game (~3 GB, only what
 # the phone needs: tools/make_android_data.py; no
 # storage permission needed). Run it with the APK installed (android/build_apk.sh install). Files already
@@ -11,7 +11,7 @@
 # To keep the game on an SD card, move it there on the app's first screen (Storage). Pushing again puts it back in the
 # phone's own storage.
 #
-# Also pushes linux/native/input.toml (the controller map) and, if present, android/des.ini (your
+# Also pushes android/input.toml (the controller map) and, if present, android/des.ini (your
 # KEY=VALUE overrides of android_main.cpp's settings; not in git).
 set -eo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -65,7 +65,7 @@ if [ "$STAGE" != "$DST/game" ]; then
                touch '$DST/game/.desrecomp_pushed'" ||
     fail "could not move $STAGE to $DST/game"
 fi
-"$ADB" push -q "$(winp "$DES_ROOT/linux/native/input.toml")" "$DST/input.toml"
+"$ADB" push -q "$(winp "$DES_ROOT/android/input.toml")" "$DST/input.toml"
 [ -f "$here/des.ini" ] && "$ADB" push -q "$(winp "$here/des.ini")" "$DST/des.ini"
 # adb creates what it pushes as the shell user, folders drwxrws--- (group ext_data_rw): the app's own uid is
 # neither, and reads its folder straight from the disk (not through the FUSE layer), so it could not open

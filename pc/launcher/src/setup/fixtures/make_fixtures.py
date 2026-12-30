@@ -1,4 +1,4 @@
-"""Writes mac/launcher/src/setup/fixtures/*.jsonl from the backend's dry runs + hand-made cases.
+"""Writes pc/launcher/src/setup/fixtures/*.jsonl from the backend's dry runs + hand-made cases.
 
     for op in install build "update --install" cleanup: DS_GUI=1 python -I -X utf8 -u setup/run.py $op --dry-run
         --progress jsonl > <dry>/<op with spaces and dashes as _>.out

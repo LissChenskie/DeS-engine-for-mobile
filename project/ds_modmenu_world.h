@@ -1,5 +1,5 @@
 /* Demon's Souls mod menu: the Teleport page's pure part (project/ds_modmenu_world.cpp is the guest side).
- * Header-only, no guest access, no host calls beyond <string>/<vector>: unit-tested in mac/tests/test_modmenu_world.cpp.
+ * Header-only, no guest access, no host calls beyond <string>/<vector>: unit-tested in pc/tests/test_modmenu_world.cpp.
  *
  *   1. The world and boss tables (US disc ids: area, block, spawn point) and the English names.
  *   2. The saved-spots file (modmenu/teleports.txt): parse / serialise / validate. The file is never trusted.

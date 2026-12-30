@@ -4,7 +4,7 @@
  * kerning, UTF-8, cached glyph bitmaps); the built-in 5x7 font is only the fallback when the font file is missing.
  *
  * Three layers, all in this header's namespace:
- *   1. Pure layout / navigation functions (inline here, unit-tested in mac/tests/test_modmenu_ui.cpp): cursor
+ *   1. Pure layout / navigation functions (inline here, unit-tested in pc/tests/test_modmenu_ui.cpp): cursor
  *      stepping over unselectable rows, scroll window, scrollbar thumb, page cycling, make_layout().
  *   2. Theme (every colour in one struct; default = dark translucent panel, amber / red accent).
  *   3. font_load / text_width / fit_text / render.

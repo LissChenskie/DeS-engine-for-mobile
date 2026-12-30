@@ -2,7 +2,7 @@
 launcher's screens without a real setup (gui_design.md step 6). Debug builds of the launcher run it through
 DS_BACKEND_CMD, e.g. (PowerShell):
 
-    $env:DS_BACKEND_CMD = '["python", "C:/.../mac/launcher/tests/fake_backend.py", "--delay", "300"]'
+    $env:DS_BACKEND_CMD = '["python", "C:/.../pc/launcher/tests/fake_backend.py", "--delay", "300"]'
     npx tauri dev
 
 The launcher appends `<op> [options] --progress jsonl`; the op picks the fixture:

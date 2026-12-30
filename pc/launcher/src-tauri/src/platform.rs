@@ -9,7 +9,7 @@
 //! | Play | mac/play.sh | linux/native/play.sh | PLAY.bat |
 //! | install | mac/install.sh (via install.zsh) | linux/native/build.sh, all steps | SETUP.bat |
 //! | rebuild | mac/rebuild.sh <steps> | linux/native/build.sh <steps> | BUILD.bat |
-//! | controls file | mac/input.toml | linux/native/input.toml | (PAD_KEYS from PLAY.bat) |
+//! | controls file | mac/input.toml | android/input.toml | (PAD_KEYS from PLAY.bat) |
 
 use std::path::{Path, PathBuf};
 
@@ -90,7 +90,7 @@ pub fn install_script() -> &'static str {
 pub fn base_input_map() -> Option<&'static str> {
     match OS {
         Os::Mac => Some("mac/input.toml"),
-        Os::Linux => Some("linux/native/input.toml"),
+        Os::Linux => Some("android/input.toml"),
         Os::Windows => None,
     }
 }

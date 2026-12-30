@@ -1,5 +1,5 @@
 /* Demon's Souls mod menu: the Spawn page, pure part (docs/NOTES.md fix 256). Header-only, no guest access, no host
- * calls: unit-tested in mac/tests/test_modmenu_spawn.cpp. The guest side (scanning the character manager's MSB parts,
+ * calls: unit-tested in pc/tests/test_modmenu_spawn.cpp. The guest side (scanning the character manager's MSB parts,
  * calling the game's own character creators, placing, SetDisable) is project/ds_modmenu_spawnpage.cpp.
  *
  * What the page does (the research is the spike: scratchpad modmenu/spawn_spike.md, fixes 251-255):

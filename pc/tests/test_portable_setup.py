@@ -1,7 +1,7 @@
 """The setup installs nothing on the PC (docs/NOTES.md fix 242): no winget, no elevated installer, no package
 manager run for the player, pip without a cache, the VC++ runtime for xwin.exe app-local, and the cleanup wired in.
 
-Run: python -m unittest mac.tests.test_portable_setup   (from the repository root), or from mac/tests.
+Run: python -m unittest mac.tests.test_portable_setup   (from the repository root), or from pc/tests.
 """
 import io, os, re, subprocess, sys, tempfile, unittest
 from contextlib import redirect_stdout

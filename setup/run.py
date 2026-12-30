@@ -773,7 +773,7 @@ def op_image(a, root):
 
 def op_dry(a, root):
     """--dry-run: the op's plan walked with fake steps (real events, nothing changed): the launcher's fixtures are
-    made from this, and mac/tests' no-prompt test runs every op this way under DS_GUI=1."""
+    made from this, and pc/tests' no-prompt test runs every op this way under DS_GUI=1."""
     plan_event(a, root)
     for sid in steps_for(a):
         with progress.stage(sid):

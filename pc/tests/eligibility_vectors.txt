@@ -1,5 +1,5 @@
 # Golden vectors for disc_cleanup.delete_eligible(): this Python test gives
-# the same reasons. Regenerate with: python3 mac/tests/test_disc_cleanup.py --regen-vectors
+# the same reasons. Regenerate with: python3 pc/tests/test_disc_cleanup.py --regen-vectors
 # name, kind, path, realpath, size, mtime_ns, dev, ino, deleted, verified, kit | exists, is_file, is_symlink,
 # is_reparse, size, mtime_ns, dev, ino, realpath, locked, mounted, network, readonly | expected reasons (- = none)
 untouched	iso	/home/u/Downloads/Demons Souls.iso	/home/u/Downloads/Demons Souls.iso	8000	111	7	99	0	1	/home/u/DemonsSouls	|	1	1	0	0	8000	111	7	99	/home/u/Downloads/Demons Souls.iso	0	0	0	0	|	-

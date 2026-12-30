@@ -1,6 +1,6 @@
 // launcher_res.h -- the Windows launcher's resolution and picture-option logic, without any Win32.
 //
-// launcher.cpp (plain Win32, Windows only) includes this; mac/tests/test_launcher_res.cpp builds it on any
+// launcher.cpp (plain Win32, Windows only) includes this; pc/tests/test_launcher_res.cpp builds it on any
 // machine, so the tables and the load/save rules are checked without the window. Standard C++17 only.
 //
 //   Resolution   The dropdown: 360p, 480p, then 1x ... 4x. The game reads DES_RES_SCALE. The new sub-1x entries

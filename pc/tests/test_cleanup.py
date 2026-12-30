@@ -1,7 +1,7 @@
 """setup/cleanup.py: after the setup and each update, what is deleted and what is kept (docs/NOTES.md fix 242).
 Everything runs on a fake install folder in a temporary directory, with a fake key file: never a real install.
 
-Run: python -m unittest mac.tests.test_cleanup   (from the repository root), or from mac/tests.
+Run: python -m unittest mac.tests.test_cleanup   (from the repository root), or from pc/tests.
 """
 import json, os, stat, subprocess, sys, tempfile, unittest
 

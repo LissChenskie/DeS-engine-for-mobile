@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when a launcher bundle carries anything from the game.
 
-    python3 mac/launcher/scripts/check_bundle.py [--max-mb N] <bundle.app | .dmg | .AppImage | folder | file> ...
+    python3 pc/launcher/scripts/check_bundle.py [--max-mb N] <bundle.app | .dmg | .AppImage | folder | file> ...
 
 The launcher ships no game code or data: it finds the player's own disc and
 builds at runtime. This walks each bundle (a .dmg is attached read-only

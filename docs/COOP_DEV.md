@@ -435,7 +435,7 @@ above (game_coop from make_coop.py, saves in `coop/gamedata` copied from `gameda
   internet (port forward or VPN), the native Linux build, any launcher's window (the Windows launcher compiles and
   links; the Mac one has not been built).
 
-  **The macOS launcher (2026-11-29, MacBook M2 Pro).** mac/launcher_native/launcher.m is built and checked with
+  **The macOS launcher (2026-11-29, MacBook M2 Pro).** pc/launcher_native/launcher.m is built and checked with
   its `--snapshot` mode (which now waits up to 6 s for the router's answer; `DES_SNAPSHOT_WAIT_MS=0` draws at
   once). Host: "On your network: <LAN IPv4s>" beside the popup, and in the hint's two lines "Your join code: ..."
   with a Copy button, "asking the router...", or the role swap text; the window keeps its height. Join: a box for

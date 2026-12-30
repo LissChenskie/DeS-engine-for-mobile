@@ -25,7 +25,7 @@ from 2.31 to 1.98-2.21 GHz as it warms up, which is most of the difference betwe
   (`VK_DEPTH_ONLY=0`).
 - **Vertex shaders** multiply plainly wherever no infinity can reach (`RSX_VP_LEGACY_MUL=1`: the old way), pixel shaders
   calculate in 16 bits where the PS3's did (`RSX_FP_HALF=0`: always 32). Cheaper, but no gain in fps was seen from either.
-- **Core placement** for phones with 4 + 4 cores (`DES_PIN=off`: none).
+- **Core placement** for phones with 4 + 4 cores (`DES_PIN=off`: none): game logic, render thread, drawing and SPU dispatcher each have a fast core of their own, sound mixers and streaming the slow ones. Heavy level at 360p: 36.7 -> 45.9 fps against one shared mask of fast cores (one run each).
 - **The vblank has its own thread.** The thread that draws also made the vblank ticks, so none came while it was drawing and
   the game's frame thread, which waits for them, woke late (`PS3_VBLANK_THREAD=0`: as before).
 - **Profile-guided build:** `port/pgo/android.profdata`, recorded on the phone, is used by the build when it is there. It is
@@ -43,6 +43,17 @@ from 2.31 to 1.98-2.21 GHz as it warms up, which is most of the difference betwe
   hashed whole every 16th look and sampled in between, as the vertices were (`PS3RECOMP_ENG_IDX_MEMO=0`), an unchanged
   texture is looked at every second frame (`PS3RECOMP_ENG_TEX_REST=0`), constants and programs are taken from the stream
   in runs. The run of these at 360p did not stand out from the ones before.
+- **Commands for the SPU dispatcher** are four words and a sync. Each word took the reservation lock, a full barrier and a
+  notification; `tools/lift_opt.py` now makes one store of the four at the 270 places that write them.
+- **Full-screen passes** that paint every pixel start without loading the old picture into the GPU's tiles
+  (`PS3RECOMP_ENG_FULLQUAD=0`: always load). Taken only when `rsx_fullquad.h` proves it from the draw's own vertices and
+  vertex program; checked against brute force on 301,442 rectangles it accepted, none wrong.
+- **Voices whose filter is off** are silenced a quadword at a time instead of multiplied by zero a sample at a time.
+- **Clock keeper** (`DES_KEEP_CLOCK=1`, off): an idle-priority thread that keeps the fast cores at their top clock. It cost more than it gave: 39.9 fps with it, 42.4 without.
+- **Indirect calls** of the lifted PPU code jump through a table of recent targets (`PS3_ICALL_LITE_OFF=1`: the full lookup each time).
+- **The window's own queue** (`VK_SHOW_QUEUE=0`: off): the copy of a finished frame to the screen and the present go to a second Vulkan queue from a thread of their own. On the drawing queue the next frame waited for the display.
+- **Freeze fixed:** the title's ChrInsManThread reported "done" before it wrote its own state, and a thread switch in between stopped the game logic for ever. The state is now written first (`func_002A7880`).
+- **Stall watch** (`PS3_STALL_MS=5000`, 0 = off): if the game logic stands still, the log gets the stack of every thread (`[stall]`).
 - **Priorities:** `DES_PIN` takes `name=mask:nice`. Blocking on an empty SPURS queue naps 30 us instead of spinning.
 - **Cutting a frame** into several submissions (`VK_SUBMIT_CUT=64`): 40.0 fps against 41.3 in one piece, so it is off.
 - **Submitting and presenting** on a thread of their own (`VK_SUBMIT_THREAD=1`) was tried and is off: seconds at 14-25 fps.
@@ -58,6 +69,43 @@ from 2.31 to 1.98-2.21 GHz as it warms up, which is most of the difference betwe
 Tools: `VK_GPU_TIMES=1` prints what each pass takes on the GPU, `VK_PASS_STATS=1` counts them, `VK_PASS_TRACE=<frame>` lists
 one frame's passes, `VK_SYNC_STATS=1` shows the waits; `[hitch-box]` lines name the threads that were busy during a stall.
 `VK_DEPTH24=1` draws with 24-bit depth (an experiment).
+
+### The second half of the static compiler (2026-12-30)
+
+- **PPU registers as C locals** (`tools/lift_regs.py`, the last pass of `lift_opt.py`): the whole program at once. Pieces of a
+  function that the lifter cut off are put back into it, the prologue's saves of r14-r31 / f14-f31 / v20-v31 are dropped, and the
+  registers live in C variables; only what a callee reads or a caller needs back goes through the context.
+- **SPU programs as regions** (`tools/spu_regs.py`, `DS_SPU_REGS`): all blocks a function reaches by branches in one C function,
+  the 128 registers as NEON values. The old blocks stay as the way out (`<name>__b`). The pass knows for the whole image which registers
+  each function reads and writes and which can still be read after a return, so calls between SPU functions are plain C calls
+  that pass only those, and a `switch` is a `goto`. The blocks of a switch belong to their function's region: 2.8 MB of code
+  for image 0004 became 0.6 MB. `SPU_CHECK=1` in the build's environment keeps `DES_FNCHECK`'s hooks in the SPU code.
+- **No interpreter.** `spu_interp.c` and the small one for generated stubs are gone: only code compiled ahead of time runs. An SPU
+  address without such code is reported in the log (`BRANCH-TO-0 unresolved`).
+  Thirty small functions that only a pointer in a program's data leads to (constructors, destructors, table entries) had been run
+  by it unnoticed; `tools/spu_add_entries.py` finds such pointers and lifts what they lead to.
+- **`DES_FNCHECK=<seconds>`** in a build made with `LIFT_CHECK=<file of names>`: a picked call is run by two forked children, one
+  with the old code and one with the new, on the same memory; all guest memory and the results are compared
+  (`runtime/diag/fn_check.c`).
+- **Waits**: events, semaphores and condition variables are one futex word each (`runtime/platform/ps3_futex.h`), without a
+  process-wide lock.
+- **SPU task start:** the local store is cleared once, and a worker that runs the same program again reloads only what the SPURS
+  kernel sets up and the initialised data (`SPU_TASK_RELOAD=1`: everything). The pool gives a job to the worker that ran it last.
+- **Change detection** (`libs/video/rsx_fasthash.h`) uses the CPU's AES instructions, three times as fast from 512 bytes up.
+- **The audio mixer** sleeps until the next block is due; it used to spin.
+- **Short sleeps** of guest threads are exact to 1 us (`PR_SET_TIMERSLACK`), and an SPU job that polls memory sleeps 30 us between
+  looks instead of yielding.
+- **The drawing command stream**: runs of state-setting methods go straight to the renderer without the checks for every command
+  (`GCM_FIFO_LANE=0`: off). The vertex program of a draw is looked for first where it was a frame ago, and draws that follow each
+  other with the same constants share one copy of them (`VK_VS_REUSE=0`: off).
+- **Vulkan state**: a draw that goes on in the pass of the one before gives the driver only the state that differs
+  (`VK_STATE_SKIP=0`: all of it).
+- Measured on the Galaxy A51 in Boletaria, 720p, about 667 draws a frame, standing still: 22.3 -> 23.6 fps with everything in this
+  section since the regions, except the Vulkan state (one run each).
+- **Debug switches** in system calls are read from the environment once (`ps3emu/env_once.h`).
+- **Shadow comparison in hardware** (`VK_SHADOW_HW=1`) is off: it made the scene white.
+- **System calls by name** are found through a hash index; the linear search of 1,253 entries took a quarter of the physics
+  thread.
 
 ## Galaxy A51: notes from before the first run
 
@@ -158,7 +206,7 @@ the second half. `HITCH_MS=100` and the 5 s `[fps]` lines, read from the game lo
 
 ### Frame rates above 30 (`DES_FPS` in `files/des.ini`)
 
-`DES_FPS=60`, `unlimited`, or a whole number 31-240 (as PLAY.bat / mac/play.sh: vblanks at twice the rate, the
+`DES_FPS=60`, `unlimited`, or a whole number 31-240 (as PLAY.bat: vblanks at twice the rate, the
 game's clock scaled). For 60 and a custom rate the window tells Android its frame rate (`ANativeWindow_setFrameRate`,
 fixed source), so the panel runs at a multiple of it: Android otherwise holds a game at 60 Hz
 (`ro.surface_flinger.game_default_frame_rate_override=60` on the Pixel), where 40 fps would alternate one and two
@@ -349,8 +397,7 @@ spinning short sleeps did not help.
 
 ### The short way: one step
 
-From a folder that has been through the normal setup (SETUP.bat, the Mac app or `mac/install.sh`,
-`linux/native/install.sh`), with the phone or handheld connected by USB and USB debugging on:
+From a folder that has been through the normal setup (SETUP.bat), with the phone or handheld connected by USB and USB debugging on:
 
 | | |
 |---|---|
@@ -390,8 +437,7 @@ and ANDROID.bat on Windows.**
 
 ### Step by step
 
-Needs: a checkout that went through `linux/native/build.sh venv game decrypt toolkit lift` (on macOS:
-`mac/rebuild.sh venv game decrypt toolkit lift`), the Android SDK in `deps/android/sdk` (`ANDROID_HOME` names
+Needs: a checkout that went through SETUP.bat, the Android SDK in `deps/android/sdk` (`ANDROID_HOME` names
 another place; android/env.sh) with cmdline-tools, `ndk;28.2.13676358`,
 `platform-tools`, `build-tools;35.0.0` and `platforms;android-35`, a JDK 17, and:
 
@@ -404,45 +450,6 @@ android/push_game.sh           # what the phone needs of game/ (2.7 GB: no films
 
 `android/env.sh` holds what differs between systems (the SDK's place, the NDK's host tools, the JDK on
 macOS) and is read by all four scripts; its header lists the settings.
-
-### On macOS (Apple silicon)
-
-Built on a MacBook (M2 Pro, 16 GB) on 2026-11-17: the APK comes out (322 MB, 16 KB aligned; 180 MB with the
-debug info stripped), and since 2026-12-10 the Thor runs Mac-built APKs. With Homebrew, cmake and ninja
-(`mac/rebuild.sh deps` checks them):
-
-```sh
-brew install openjdk@17                        # the JDK (no password; env.sh finds it)
-brew install --cask android-commandlinetools   # Google's sdkmanager
-export JAVA_HOME=/opt/homebrew/opt/openjdk@17  # for sdkmanager, in this shell
-yes | sdkmanager --sdk_root=$HOME/Library/Android/sdk --licenses    # accepts Google's SDK licences
-sdkmanager --sdk_root=$HOME/Library/Android/sdk "ndk;28.2.13676358" platform-tools \
-           "build-tools;35.0.0" "platforms;android-35"              # ~1.2 GB down, 3.1 GB on disk
-mac/rebuild.sh venv game decrypt toolkit lift  # skip what the Mac build already did
-android/build_deps.sh          # -> ~/Library/Android/prefix-arm64 (sources in ~/Library/Android/src)
-android/build_so.sh            # 68 min here with ninja's default jobs; try JOBS=6 (NOTES fix 304)
-android/build_apk.sh           # "install" with a phone connected, as on Linux
-```
-
-Gradle fetches itself (8.9), the Android Gradle plugin and `build-tools;34.0.0` on the first run
-(~630 MB in `deps/android/gradle` with the folder's own SDK, else `~/.gradle`). The compile is far slower than on the Linux PC below, likely for lack of memory
-(16 GB, 12 jobs); that is a guess, not a measurement.
-
-On Windows the scripts run under Git Bash (the SDK then was in `%LOCALAPPDATA%\Android\Sdk`), from a checkout SETUP.bat
-lifted; done on 2026-12-09 for the Thor, with NDK 30.0.14904198, CMake + ninja on the PATH and a JDK 17
-(`export JAVA_HOME=...` when it is not set). `JOBS=8 android/build_so.sh`: 328 steps. There is no `gradlew.bat`;
-build_apk.sh runs the `gradlew` shell script, which works in Git Bash.
-
-M0, measured on a Ryzen 7 5800X (16 threads, 32 GB), NDK r28c, `CMAKE_BUILD_TYPE=Fast`, no LTO:
-
-| | |
-|---|---|
-| Full compile + link | 10 min 41 s wall (8,294 s CPU); largest compiler process 2.0 GB |
-| Link alone (ld.lld) | 3.2 s, 6.6 GB peak RSS |
-| `libmain.so` | 2.12 GB with the NDK's default `-g`; 330 MB with the debug info stripped (`.text` 302 MB) |
-| APK | 323 MB; both libraries stored uncompressed, 16 KB aligned (`zipalign -c -P 16`) |
-
-`libmain.so` exports one symbol, `SDL_main`; its LOAD segments are 16 KB aligned (`-z max-page-size=16384`).
 
 ## Controls
 
@@ -474,7 +481,7 @@ phone's shell (`adb shell cp -r /sdcard/.desrecomp_stage/BLUS30443DEMONSS005 <fi
 Move the game's own fresh save folder aside first if it made one. `push_game.sh` stages the game the same way:
 adb push cannot make folders under Android/data there ("remote secure_mkdirs failed").
 
-`android/android_main.cpp` does what `linux/native/play.sh` does: the environment (the drives under the
+`android/android_main.cpp` does what `PLAY.bat` does: the environment (the drives under the
 app's external files folder, the HDD1 cache wiped, the Vulkan renderer's settings), the logs in
 `files/logs/last_run_out.txt` / `last_run_err.txt` (unbuffered), then the boot harness on
 `files/game/PS3_GAME/USRDIR/EBOOT.elf`. Defaults: 30 fps, no movies (`PS3_NO_SAIL=1`: no FFmpeg on Android

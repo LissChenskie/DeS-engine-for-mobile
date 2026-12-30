@@ -17,7 +17,7 @@ installer runs `verify`, `status` and `trash` itself:
                                                                     trash; JSON result. Exit 0 done, 1 refused / failed,
                                                                     11: the bin cannot take it, --allow-permanent needed
 
-Rules, all in delete_eligible() (a pure function, unit tested; its expected answers are in mac/tests/eligibility_vectors.txt):
+Rules, all in delete_eligible() (a pure function, unit tested; its expected answers are in pc/tests/eligibility_vectors.txt):
 the target is exactly the path recorded at install time, never a search result or a config value, and only a regular
 .iso / .zip file whose size and modification time are what they were. A folder dump, a link, anything inside the kit,
 a drive root, a file in use or mounted, a network or read-only place: never. Keep is the default everywhere.

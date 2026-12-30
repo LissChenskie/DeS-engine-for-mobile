@@ -1,5 +1,5 @@
 """tests/fake_backend.py does what the launcher's screens rely on: replays, cancel -> exit 2 within 2 s, the lock,
-a crash without done. Run: python -m unittest discover -s mac/launcher/tests -p 'test_*.py'"""
+a crash without done. Run: python -m unittest discover -s pc/launcher/tests -p 'test_*.py'"""
 import json
 import os
 import subprocess

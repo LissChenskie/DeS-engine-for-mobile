@@ -162,7 +162,7 @@ pub fn render(f: &InputFile) -> String {
         "# Demon's Souls recomp: controls, read by the game through PS3_INPUT_MAP.\n\
          # Written by the launcher (Controls); hand edits are fine, but comments in\n\
          # [keyboard], [mouse_buttons] and [controller] are not kept. A control left\n\
-         # out keeps its default, \"\" unbinds it. Names: mac/launcher/README.md, \"Controls\".\n",
+         # out keeps its default, \"\" unbinds it. Names: pc/launcher/README.md, \"Controls\".\n",
     );
     write_section(&mut out, "keyboard", &f.bindings.keyboard);
     write_section(&mut out, "mouse_buttons", &f.bindings.mouse_buttons);

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Demon's Souls on Android -- one-step setup. From a folder that has been through the normal setup (SETUP.bat,
-# the Mac app or mac/install.sh, linux/native/install.sh) to the game on your phone or handheld:
+# or setup/setup.py) to the game on your phone or handheld:
 #
 #   1. the tools: a JDK 17, the Android SDK's command-line tools, NDK, platform and build tools (CMake + Ninja
 #      come from the setup's .venv). What is missing is downloaded after you say yes -- about 1.5 GB, into

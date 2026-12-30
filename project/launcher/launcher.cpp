@@ -2182,7 +2182,7 @@ static void on_controls() {
 // what it is built on, the plans, and buttons to the guides. Read when the window opens, so new names need no
 // rebuild. Only a little Markdown is used: "# " (the title, left out), "## " a section, "- " a bullet, other lines
 // continue the paragraph or bullet above (the file is wrapped at ~115 columns), **bold** and [text](link) (shown as
-// its text). linux/native/launcher.py and the Mac launcher (mac/launcher/src/credits.ts) read it the same way.
+// its text). linux/native/launcher.py and the Mac launcher (pc/launcher/src/credits.ts) read it the same way.
 enum { ID_CR_TEXT = 500, ID_CR_PROJECT, ID_CR_README, ID_CR_GUIDES, ID_CR_NOTES, ID_CR_ISSUES, ID_CR_CLOSE };
 static HWND g_cw;   // the Credits window
 static const wchar_t* const REPO_URL = L"https://github.com/timboat/demons-souls-recomp";

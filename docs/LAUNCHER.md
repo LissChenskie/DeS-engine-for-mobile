@@ -1,6 +1,6 @@
 # The launcher's backend: setup/run.py and progress protocol v1
 
-The Tauri launcher (mac/launcher) runs setup, builds, updates and the cleanup on Windows through one entry point,
+The Tauri launcher (pc/launcher) runs setup, builds, updates and the cleanup on Windows through one entry point,
 `setup/run.py`, and reads its progress as JSON events. SETUP.bat and BUILD.bat call the same entry point in text
 mode, so a console run and a launcher run do the same steps. This page is the contract between the two; the backend
 owns it (setup/progress.py, setup/run.py, setup/runstate.py, setup/setup_checks.py).
@@ -132,7 +132,7 @@ something the player can do.
   The game build copies the classic launcher as `DemonsSoulsLauncher-classic.exe`, and over
   `DemonsSoulsLauncher.exe` only when that is missing or a classic too.
 
-## The launcher side (mac/launcher, NOTES fix 246)
+## The launcher side (pc/launcher, NOTES fix 246)
 
 - `src-tauri/src/proto.rs` reads this protocol, `runner.rs` starts the child (job object, priority, cancel),
   `bootstrap.rs` fetches Python and MinGit from `setup/deps.json` before `run.py` exists, `setup.rs` holds the

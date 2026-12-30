@@ -1,7 +1,7 @@
 #!/bin/bash
 # Cross-builds the game as an arm64-v8a Android shared library (libmain.so) with the NDK: the same cmake
-# line as linux/native/build.sh's build step, plus the NDK toolchain. Needs the game lifted first
-# (linux/native/build.sh venv game decrypt toolkit lift; on macOS mac/rebuild.sh with the same steps) and
+# line as setup/build.py's build step, plus the NDK toolchain. Needs the game lifted first
+# (SETUP.bat) and
 # SDL2 + glslang built for arm64-v8a into one prefix (android/build_deps.sh). Runs on Linux, macOS and
 # Windows (Git Bash): android/env.sh.
 #
@@ -12,14 +12,14 @@
 #   DES_BUILD     the build folder (default port/build_android)
 #   JOBS          parallel compile jobs (ninja's -j)
 #   DES_PPU_O2_UNITS  the ppu_recomp_NNN.cpp units built at -O2, e.g. "013;014;023" (default: project/CMakeLists.txt's)
-#   DES_PGO=<file>    an llvm-profdata profile to optimize with (-fprofile-use), as linux/native/build.sh.
+#   DES_PGO=<file>    an llvm-profdata profile to optimize with (-fprofile-use).
 #                     Default: port/pgo/android.profdata when it exists (DES_PGO=0: none)
 #   DES_PGO_GEN=1     an instrumented build that records a profile on the device (docs/ANDROID.md); use it
 #                     with its own DES_BUILD. Not for playing: it is slower
 #   DES_CPU_TUNE=<cpu>  the core the code is scheduled for (-mtune; default cortex-a73, the big cores of the
 #                     Galaxy A51's Exynos 9611). The instruction set stays plain ARMv8.0, so any arm64 device runs it
 #   DES_LIFT_OPT=0    build from the lifter's output as it is, not tools/lift_opt.py's rewrite of it (default: the
-#                     rewrite, as linux/native/build.sh; NOTES fix 240). A PGO profile made without it does not match
+#                     rewrite; NOTES fix 240). A PGO profile made without it does not match
 #   DES_LIFT_OPT_PASSES=a,b,...  the rewrite's passes (default: all of them). Passed every time, so a build folder
 #                     configured before a pass was added still gets it (a cached CMake value would not)
 set -eo pipefail
@@ -54,7 +54,7 @@ cmake -S "$DES_ROOT/project" -B "$DES_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Fast \
       -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
       -DCMAKE_SHARED_LINKER_FLAGS="$lflags" ${o2:+"$o2"} \
       -DDS_LIFT_OPT=$([ "${DES_LIFT_OPT:-1}" = 0 ] && echo OFF || echo ON) \
-      -DDS_LIFT_OPT_PASSES="${DES_LIFT_OPT_PASSES:-drain,mem,direct,so,cs,cr,noalias,vscr,vbyte,neon,nan,tail}" \
+      -DDS_LIFT_OPT_PASSES="${DES_LIFT_OPT_PASSES:-drain,mem,direct,so,cs,cr,noalias,vscr,vbyte,neon,nan,tail,regs}" \
       -DDS_AVX2=OFF -DDS_BOOT_HARNESS=ON -DPS3RECOMP_BUILD_TESTS=OFF \
       -DPS3RECOMP_FFMPEG_RUNTIME=OFF -DPS3RECOMP_RSX_VULKAN=ON \
       -DPS3RECOMP_DIR="$DES_ROOT/deps/ps3recomp" -DRECOMP_DIR="$DES_ROOT/port/recompiled" \

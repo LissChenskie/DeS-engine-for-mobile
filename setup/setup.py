@@ -1024,6 +1024,9 @@ def step_lift():
     if r.returncode:
         shutil.rmtree(stage, ignore_errors=True)
         fail(f'patches/{LIFTED_PATCH} did not apply:\n{r.stdout}{r.stderr}', 'patch_failed', patch=LIFTED_PATCH)
+    # SPU functions only a pointer leads to; a release whose patch has them already gets nothing new
+    run([py, os.path.join(ROOT, 'tools', 'spu_add_entries.py'), 'spu', os.path.join(T, 'spu_lifter.py'), 'spu_entries'], stage,
+        os.path.join(logs, 'spu_entries.log'), code='lift_failed')
     say('  keeping the files that did not change (the build compiles only the ones that did)...')
     w = k = rm = 0
     for sub in ('out', 'recompiled', 'spu', 'spu_miss'):

@@ -52,7 +52,7 @@ Everything it runs is the repository's own scripts (see `docs/MACOS.md`):
 Needs Node 20+, Rust (stable) and the Xcode Command Line Tools.
 
 ```sh
-cd mac/launcher
+cd pc/launcher
 npm ci
 npx tsc --noEmit                 # the frontend's types
 (cd src-tauri && cargo test)     # the backend's tests

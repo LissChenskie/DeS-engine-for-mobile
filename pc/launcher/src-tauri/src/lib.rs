@@ -595,7 +595,7 @@ fn is_port_checkout(p: &Path) -> bool {
     platform::is_port_checkout(p)
 }
 
-/// The repository this launcher was built from: mac/launcher/src-tauri/../../.. .
+/// The repository this launcher was built from: pc/launcher/src-tauri/../../.. .
 fn own_repo() -> Option<PathBuf> {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     is_port_checkout(&p).then(|| canonical(p))

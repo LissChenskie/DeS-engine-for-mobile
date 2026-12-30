@@ -13,7 +13,8 @@ Passes (all on by default; --passes a,b,c picks):
   mem    guest loads and stores test one byte of a 4 KB page-class table (runtime ppu_pgcls) instead of
          the per-function memory-model snapshot, range compare, poll-word compare, watch globals and
          SPU-reservation bitmap the lifter emits (ppu_recomp.h's ppu_mm). The out-of-line accessors
-         still handle every access the table turns away, so behaviour is the same.
+         still handle every access the table turns away, so behaviour is the same. The four stores of a command
+         for the game's SPU dispatcher become one (opt_put4).
   direct guest loads are plain loads: the whole 4 GB guest space is mapped (boot_main.cpp), so only the load of
          the gcm ref-poll word needs the table. That word is the control register's pointer + 8 (or an address
          computed some other way): those loads become vm_read32_ref. Stores keep the test (SPU reservations). Needs
@@ -55,13 +56,17 @@ Passes (all on by default; --passes a,b,c picks):
 usage: lift_opt.py <src_dir> <dst_dir> [--passes drain,mem,direct,so,cs,cr,noalias,vscr,vbyte,neon,nan,tail] [-j N]
 """
 import argparse
+import hashlib
 import glob
 import os
 import re
 import sys
 from multiprocessing import Pool
 
-ALL_PASSES = ('drain', 'mem', 'direct', 'so', 'cs', 'cr', 'noalias', 'vscr', 'vbyte', 'neon', 'nan', 'tail')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lift_regs  # noqa: E402
+
+ALL_PASSES = ('drain', 'mem', 'direct', 'so', 'cs', 'cr', 'noalias', 'vscr', 'vbyte', 'neon', 'nan', 'tail', 'regs')
 
 # ---------------------------------------------------------------------------------------------
 # ppu_recomp.h: the memory model
@@ -166,20 +171,37 @@ static inline void vm_write64_mm(const ppu_mm* m, uint64_t a, uint64_t v)
         __atomic_store_n((uint64_t*)(m->vb + ea), __builtin_bswap64(v), __ATOMIC_RELAXED); return; }
     vm_write64(a, v);
 }
-/* lvx / stvx: the quadword at ea (already & ~15) as two single-copy-atomic doublewords in guest byte
- * order, from the function's own copy of vm_base (the global is reloaded after every store). */
-static inline void vm_raw_ld16_mm(const ppu_mm* m, void* dst, uint64_t ea)
+/* Four words of one 16-byte command (opt_put4): on a line an SPU has reserved, one trip through the lock instead of four. */
+#ifdef __cplusplus
+extern "C"
+#endif
+void ppu_store32x4(uint64_t a, uint32_t w0, uint32_t w4, uint32_t w8, uint32_t wc);
+static inline void vm_write32x4(uint64_t a, uint32_t w0, uint32_t w4, uint32_t w8, uint32_t wc)
 {
-    const uint64_t* p = (const uint64_t*)(m->vb + (uint32_t)ea);
-    const uint64_t lo = __atomic_load_n(p, __ATOMIC_RELAXED), hi = __atomic_load_n(p + 1, __ATOMIC_RELAXED);
-    memcpy(dst, &lo, 8); memcpy((uint8_t*)dst + 8, &hi, 8);
+    const uint32_t ea = (uint32_t)a;
+    if (__builtin_expect(!(ea & 15u) && !(ppu_pgcls[ea >> 12] & 2u), 1)) {
+        uint32_t* const p = (uint32_t*)(vm_base + ea);
+        __atomic_store_n(p, __builtin_bswap32(w0), __ATOMIC_RELAXED);
+        __atomic_store_n(p + 1, __builtin_bswap32(w4), __ATOMIC_RELAXED);
+        __atomic_store_n(p + 2, __builtin_bswap32(w8), __ATOMIC_RELAXED);
+        __atomic_store_n(p + 3, __builtin_bswap32(wc), __ATOMIC_RELAXED);
+        return;
+    }
+    ppu_store32x4(a, w0, w4, w8, wc);
 }
-static inline void vm_raw_st16_mm(const ppu_mm* m, uint64_t ea, const void* src)
+/* lvx / stvx: the quadword at ea (already & ~15) in guest byte order, from the function's own copy of vm_base (the global is reloaded after every store). */
+/* one access of 16 bytes: ARMv8.0 keeps each aligned doubleword of it whole, and the value stays in a NEON register */
+typedef uint8_t ppu_q16 __attribute__((vector_size(16)));
+static inline __attribute__((always_inline)) void vm_raw_ld16_mm(const ppu_mm* m, void* dst, uint64_t ea)
 {
-    uint64_t lo, hi;
-    memcpy(&lo, src, 8); memcpy(&hi, (const uint8_t*)src + 8, 8);
-    uint64_t* p = (uint64_t*)(m->vb + (uint32_t)ea);
-    __atomic_store_n(p, lo, __ATOMIC_RELAXED); __atomic_store_n(p + 1, hi, __ATOMIC_RELAXED);
+    const ppu_q16 v = *(const volatile ppu_q16*)(m->vb + (uint32_t)ea);
+    memcpy(dst, &v, 16);
+}
+static inline __attribute__((always_inline)) void vm_raw_st16_mm(const ppu_mm* m, uint64_t ea, const void* src)
+{
+    ppu_q16 v;
+    memcpy(&v, src, 16);
+    *(volatile ppu_q16*)(m->vb + (uint32_t)ea) = v;
 }
 '''
 
@@ -211,6 +233,8 @@ DRAIN_NEW_TAIL_ANCHOR = '''    if (__builtin_expect(g_trampoline_fn != 0, 0)) pp
 #endif
 '''
 DRAIN_NEW = '''extern "C" void ppu_drain_slow(void*);
+extern "C" void ps3_indirect_call_lite(ppu_context* ctx);   /* every call here is followed by a drain of its own */
+#define ps3_indirect_call ps3_indirect_call_lite
 #ifdef DS_TOC_CHECK
 #define DRAIN_TRAMPOLINE(ctx) do { \\
     if (__builtin_expect(g_trampoline_fn != 0, 0)) ppu_drain_slow((void*)(ctx)); \\
@@ -1085,6 +1109,62 @@ def opt_nan(text):
     return text
 
 
+PUT4_ST_RE = re.compile(r'^\s*vm_write32\((ctx->gpr\[\d+\]) \+ 0x([0-9A-F]+), (ctx->gpr\[\d+\])\);\s*$')
+PUT4_LI_RE = re.compile(r' = \(int64_t\)\(int32_t\)\((-?(?:0x)?[0-9A-Fa-f]+)\);\s*$')
+PUT4_SET_RE = re.compile(r'^\s*(ctx->gpr\[\d+\]) = [^;=]*;\s*$')
+
+
+def opt_put4(text):
+    """The game puts a command into its SPU dispatcher's queue as four words, then a sync. Those four stores to
+    base + 0, 4, 8, 12 (any order, only register moves between them) become one vm_write32x4 at the last one's place."""
+    if 'PPU_FENCE' not in text:
+        return text
+    lines = text.split('\n')
+    gone = set()
+    for i, l in enumerate(lines):
+        if 'PPU_FENCE' not in l:
+            continue
+        val, at, base, sets, j = {}, [], None, [], i - 1
+        while j > i - 10 and j >= 0 and len(val) < 4:
+            m = PUT4_ST_RE.match(lines[j])
+            if m:
+                off = int(m.group(2), 16)
+                if (base and m.group(1) != base) or off not in (0, 4, 8, 12) or off in val:
+                    break
+                base = m.group(1)
+                if m.group(1) in sets:
+                    break
+                val[off] = m.group(3)
+                if m.group(3) in sets:
+                    # set again before the last store: only a constant can still be told
+                    li = None
+                    for k in range(j - 1, max(j - 9, -1), -1):
+                        d = PUT4_SET_RE.match(lines[k])
+                        if d and d.group(1) == m.group(3):
+                            li = PUT4_LI_RE.search(lines[k])
+                            break
+                        if not d and not PUT4_ST_RE.match(lines[k]):
+                            break
+                    if not li:
+                        val.clear()
+                        break
+                    val[off] = '(uint32_t)(int32_t)(%s)' % li.group(1)
+                at.append(j)
+            else:
+                m = PUT4_SET_RE.match(lines[j])
+                if not m or 'vm_' in lines[j] or '(ctx)' in lines[j] or '(ctx,' in lines[j]:
+                    break
+                if at:
+                    sets.append(m.group(1))
+            j -= 1
+        if len(val) < 4:
+            continue
+        ind = lines[at[0]][:len(lines[at[0]]) - len(lines[at[0]].lstrip())]
+        lines[at[0]] = '%svm_write32x4(%s, %s, %s, %s, %s);' % (ind, base, val[0], val[4], val[8], val[12])
+        gone.update(at[1:])
+    return '\n'.join(l for k, l in enumerate(lines) if k not in gone) if gone else text
+
+
 def opt_chunk(text, passes, exposed=frozenset()):
     if 'drain' in passes:
         m = DRAIN_RE.search(text)
@@ -1094,6 +1174,8 @@ def opt_chunk(text, passes, exposed=frozenset()):
         else:
             toc = m.group('toc') or ''
             text = text[:m.start()] + DRAIN_NEW % toc + text[m.end():]
+    if 'mem' in passes:
+        text = opt_put4(text)
     if 'mem' in passes and RAW_ANCHOR in text and RAW_MACROS not in text:
         text = text.replace(RAW_ANCHOR, RAW_ANCHOR + RAW_MACROS, 1)
         if 'direct' in passes:
@@ -1175,11 +1257,32 @@ def do_file(args):
     if name == 'ppu_recomp.h':
         if 'mem' in passes:
             text = opt_header(text, 'direct' in passes)
+        if 'regs' in passes:
+            i = text.rindex('#endif')
+            text = text[:i] + lift_regs.KEEP + text[i:]
     elif is_chunk(name):
         text = opt_chunk(text, passes, exposed)
         if 'tail' in passes:
             left = tail_writes(text)
+        if 'regs' in passes:         # works on all chunks at once: main() writes them
+            return name, text, left
     return name, write_if_changed(os.path.join(dst, name), text.encode('utf-8', errors='surrogateescape')), left
+
+
+def fingerprint(files, passes, dst):
+    """Everything the output depends on, and the output itself as it was left: size and time of each file."""
+    h = hashlib.sha256()
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in [os.path.join(here, 'lift_opt.py'), os.path.join(here, 'lift_regs.py'), os.environ.get('LIFT_CHECK')]:
+        if p:
+            with open(p, 'rb') as f:
+                h.update(f.read())
+    h.update(repr((sys.version, sorted(passes), sorted((k, v) for k, v in os.environ.items() if k.startswith('LIFT_')))).encode())
+    out = [os.path.join(dst, n) for n in sorted(os.listdir(dst)) if n.endswith(('.c', '.cpp', '.h'))]
+    for p in files + out:
+        st = os.stat(p)
+        h.update(('%s %d %d\n' % (p, st.st_size, st.st_mtime_ns)).encode())
+    return h.hexdigest()
 
 
 def main():
@@ -1198,6 +1301,11 @@ def main():
     os.makedirs(a.dst, exist_ok=True)
     files = sorted(glob.glob(os.path.join(a.src, '*')))
     files = [f for f in files if os.path.isfile(f)]
+    stamp = os.path.join(a.dst, '.stamp')
+    asked = frozenset(passes)
+    if os.path.isfile(stamp) and open(stamp).read() == fingerprint(files, asked, a.dst):
+        print('lift_opt: %d files, 0 written (nothing changed)' % len(files))
+        return
     exposed = frozenset()
     if 'vscr' in passes:
         w = [f for f in files if is_chunk(os.path.basename(f)) and vscr_written(read_lifted(f))]
@@ -1219,14 +1327,24 @@ def main():
                   % (len(exposed), ' '.join(sorted(exposed))))
         changed = 0
         left = {}
+        whole = {}
         for n, c, k in imap(do_file, [(f, a.dst, passes, exposed) for f in files]):
-            changed += bool(c)
+            if isinstance(c, str):
+                whole[n] = c
+            else:
+                changed += bool(c)
             if k:
                 left[n] = k
     finally:
         if p:
             p.close()
             p.join()
+    if whole:
+        # LIFT_CHECK=<file of names>: keep the lifted version of these too, for DES_FNCHECK
+        chk = os.environ.get('LIFT_CHECK')
+        chk = open(chk).read().split() if chk else ()
+        for n, t in lift_regs.run(whole, checks=chk)[0].items():
+            changed += bool(write_if_changed(os.path.join(a.dst, n), t.encode('utf-8', errors='surrogateescape')))
     if 'drain' in passes:
         write_if_changed(os.path.join(a.dst, 'ppu_opt_rt.cpp'), DRAIN_RT.encode())
     if 'tail' in passes:
@@ -1242,6 +1360,8 @@ def main():
         if n not in keep and n.endswith(('.c', '.cpp', '.h')):
             os.remove(os.path.join(a.dst, n))
     print('lift_opt: %d files, %d written (%s)' % (len(files), changed, ','.join(sorted(passes))))
+    with open(stamp, 'w') as f:
+        f.write(fingerprint(files, asked, a.dst))
 
 
 if __name__ == '__main__':
