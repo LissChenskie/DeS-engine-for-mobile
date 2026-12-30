@@ -44,6 +44,7 @@ android {
     // libmain.so (the game, ~400+ MB) and libSDL2.so come prebuilt from android/build_so.sh, copied here by
     // android/build_apk.sh. Stored uncompressed and 16 KB aligned in the APK, loaded in place (no copy to
     // /data/app/.../lib).
+    sourceSets.main.assets.srcDirs += ['build/driver-assets']   // build_apk.sh: the PanVK packages
     sourceSets.main.jniLibs.srcDirs = [shell ? 'jniLibs-shell' : 'jniLibs']
     if (shell) {
         sourceSets.debug.manifest.srcFile 'src/shell/AndroidManifest.xml'

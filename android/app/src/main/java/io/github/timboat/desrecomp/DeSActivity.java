@@ -53,6 +53,7 @@ public class DeSActivity extends SDLActivity {
         sStarted = true;
         try { Os.setenv("DES_GAME_DIR", GameLibrary.gameDir(this).getPath(), true); }   // android_main.cpp
         catch (ErrnoException e) { Log.e("DeS", "DES_GAME_DIR", e); }
+        Drivers.prepare(this, getExternalFilesDir(null));   // the launcher's "Video driver"
         super.onCreate(savedInstanceState);
         // A game: the screen stays on while it is in front (no lock in the middle of a fight or a test run).
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

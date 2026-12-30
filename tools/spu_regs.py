@@ -98,6 +98,36 @@ static inline __attribute__((always_inline)) void spu_r_wr(uint8_t* ls, uint32_t
 {
     vst1q_u8(ls + (a & (SPU_LS_MASK & ~0xFu)), vrev32q_u8(vreinterpretq_u8_u32(v)));
 }
+/* A word of the local store on its own. The SPU has whole quadwords only: it loads one and turns it by the address, and stores by
+ * putting the word into the quadword it loaded. a: the quadword's address, n: the one with the place in it. */
+static inline __attribute__((always_inline)) spu_v spu_r_rw(const uint8_t* ls, uint32_t a, uint32_t n)
+{
+    const uint8_t* const q = ls + (a & (SPU_LS_MASK & ~0xFu));
+    n &= 15u;
+    if (__builtin_expect(n > 12u, 0)) {      /* across the end: the quadword goes round */
+        const uint8_t b[4] = { q[n], q[(n + 1u) & 15u], q[(n + 2u) & 15u], q[(n + 3u) & 15u] };
+        uint32_t w; memcpy(&w, b, 4);
+        return vdupq_n_u32(__builtin_bswap32(w));
+    }
+    return vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_u32(vld1q_dup_u32((const uint32_t*)(const void*)(q + n)))));
+}
+static inline __attribute__((always_inline)) void spu_r_wd(uint8_t* ls, uint32_t a, uint32_t n, spu_v v)
+{
+    const uint64_t x = (uint64_t)vgetq_lane_u32(v, 0) << 32 | vgetq_lane_u32(v, 1), b = __builtin_bswap64(x);
+    memcpy(ls + (a & (SPU_LS_MASK & ~0xFu)) + (n & 8u), &b, 8);
+}
+static inline __attribute__((always_inline)) void spu_r_ww(uint8_t* ls, uint32_t a, uint32_t n, uint32_t v)
+{
+    v = __builtin_bswap32(v); memcpy(ls + (a & (SPU_LS_MASK & ~0xFu)) + (n & 12u), &v, 4);
+}
+static inline __attribute__((always_inline)) void spu_r_wh(uint8_t* ls, uint32_t a, uint32_t n, uint32_t v)
+{
+    const uint16_t h = __builtin_bswap16((uint16_t)v); memcpy(ls + (a & (SPU_LS_MASK & ~0xFu)) + (n & 14u), &h, 2);
+}
+static inline __attribute__((always_inline)) void spu_r_wb(uint8_t* ls, uint32_t a, uint32_t n, uint32_t v)
+{
+    ls[(a & (SPU_LS_MASK & ~0xFu)) + (n & 15u)] = (uint8_t)v;
+}
 /* The commonest instructions on the vectors themselves: the same operations as in spu_helpers.h. */
 #define SPU_I(x) vreinterpretq_s32_u32(x)
 #define SPU_S(x) vreinterpretq_u32_s32(x)
@@ -327,6 +357,8 @@ def parse(name, body):
                 continue
             m = GOTO.match(s)
             if m:
+                if re.search(r'\(ctx\s*[,)]', m.group(1) or ''):
+                    return None         # a helper written by hand works on ctx's registers, not on a region's
                 ops.append(('G', m.group(1), m.group(2)))
                 continue
             if s.startswith('spu_unsupported(') or s == 'spu_arch_fence();':
@@ -399,6 +431,26 @@ def by_hand(body, text, args=(), seen=None):
         seen.add(f)
         m |= by_hand(d.group(0)[d.group(0).index('{'):], text, [int(a) for a in re.findall(r'\b\d+\b', rest)], seen)
     return m
+
+
+# lane 0 of the result comes from lane 0 of the operands alone
+LANEWISE = re.compile(r'^spu_(?:a|ai|ah|ahi|sf|sfi|sfh|sfhi|and|andi|andc|andbi|andhi|or|ori|orc|orbi|orhi|xor|xori|xorbi|xorhi|nor|nand|eqv|selb'
+                      r'|ceq|ceqi|ceqb|ceqbi|ceqh|ceqhi|cgt|cgti|cgtb|cgtbi|cgth|cgthi|clgt|clgti|clgtb|clgtbi|clgth|clgthi'
+                      r'|shl|shli|shlh|shlhi|rot|roti|roth|rothi|rotm|rotmi|rothm|rothmi|rotma|rotmai|rotmah|rotmahi'
+                      r'|mpy|mpyu|mpyi|mpyui|mpyh|mpyhh|mpyhhu|mpys|mpya|xsbh|xshw|clz|cntb|cg|bg|addx|sfx|cgx|bgx'
+                      r'|fa|fs|fm|fma|fms|fnms|fceq|fcgt|fcmeq|fcmgt|cflts|cfltu|csflt|cuflt|frest|frsqest|fi)\(')
+# only lane 0 of the operand (of the second one, for those that turn a quadword) counts
+ONE0 = re.compile(r'^spu_(?:cwd|cbd|chd|cdd|cwx|cbx|chx|cdx|fsm|fsmh|fsmb)\(')
+TURN0 = re.compile(r'^spu_(?:rotqby|rotqbi|rotqbybi|shlqby|shlqbi|shlqbybi|rotqmby|rotqmbi|rotqmbybi)\(ctx->gpr\[(\d+)\], ctx->gpr\[\d+\]\)$')
+
+
+def m_wide(e, wanted=True):
+    """The registers of which an expression reads more than lane 0. wanted: is more than lane 0 of its result?"""
+    e = re.sub(r'ctx->gpr\[\d+\]\._u32\[0\]', '0', e)
+    if ONE0.match(e) or not wanted and LANEWISE.match(e):
+        return 0
+    m = TURN0.match(e)
+    return 1 << int(m.group(1)) if m else m_of(e)
 
 
 class Image(object):
@@ -669,6 +721,116 @@ def out0(t):
     return re.sub(r'\breturn;', 'return 0;', t)
 
 
+RDQ = re.compile(r'^SPU_R_RD\((.*)\)$')
+TURN = re.compile(r'^spu_rotqby\(ctx->gpr\[(\d+)\], ctx->gpr\[(\d+)\]\)$')
+PUT = re.compile(r'^spu_shufb\(ctx->gpr\[(\d+)\], ctx->gpr\[(\d+)\], ctx->gpr\[(\d+)\]\)$')
+PLACE = re.compile(r'^spu_c([wbhd])d\(ctx->gpr\[(\d+)\], (-?\w+)\)$')
+WHOLE = re.compile(r'^ctx->gpr\[(\d+)\]$')
+
+
+def one_word(code, dirty, need, sync, use, de, succ, pred, liveo, had=None, gone=()):
+    """Loads and stores of one word that need not go through its quadword.
+    {index of a rotqby: (quadword's address, turn)}, {index of a store: (size, place, register with the value)}"""
+    had = had or {}         # the stores found by the first round, and the shufbs only they needed
+    N = len(code)
+    wide = [0] * N          # after the operation: registers of which more than lane 0 is read later
+    work = [i for i in range(N) if dirty[i] is not None]
+    inq = bytearray(N)
+    for w in work:
+        inq[w] = 1
+    winp = [0] * N
+    while work:
+        i = work.pop()
+        inq[i] = 0
+        l = 0
+        for t in succ[i]:
+            l |= winp[t]
+        wide[i] = l
+        o = code[i][1]
+        k = o[0]
+        if i in gone or i in had:
+            u = 1 << int(had[i][2]) if i in had and had[i][0] == 'd' else 0
+        elif k == 'S':
+            u = m_wide(o[2], bool(l & de[i]))
+        elif k == 'W':
+            u = m_wide(o[1]) | m_wide(o[2])
+        elif k in 'GJ':
+            u = m_wide(o[1] or '')
+        elif k == 'C':
+            u = m_wide(o[1]) | (use[i] & ~m_of(o[1]))
+        else:
+            u = use[i]
+        l = (l & ~de[i]) | u
+        if sync[i]:
+            l |= dirty[i] & need[i]
+        if l != winp[i]:
+            winp[i] = l
+            for p in pred[i]:
+                if not inq[p]:
+                    inq[p] = 1
+                    work.append(p)
+    res = {}
+    put = set()
+    ver = {}                # register -> index of its last write in this stretch
+    mem = 0
+    read = {}               # register -> (address, versions, mem) of the quadword it holds
+    made = {}               # register -> what a shufb or a cwd put into it
+
+    def at(e):
+        return e, tuple((x, ver.get(x, -1)) for x in re.findall(r'gpr\[(\d+)\]', e))
+    for i in range(N):
+        if dirty[i] is None:
+            continue
+        o = code[i][1]
+        k = o[0]
+        if k in 'BLEX':
+            ver, read, made = {}, {}, {}
+            mem += 1
+            if k in 'BL':
+                continue
+        if k == 'S':
+            d = str(o[1])
+            m = TURN.match(o[2])
+            if m and not wide[i] & de[i] and liveo[i] & de[i]:
+                q = read.get(m.group(1))
+                if q and q[2] == mem and at(q[0]) == q[:2] and not m_of(q[0]) & de[i]:
+                    res[i] = (q[0], 'ctx->gpr[%s]._u32[0]' % m.group(2))
+            new = None
+            m = PUT.match(o[2])
+            if m:
+                q, c = read.get(m.group(2)), made.get(m.group(3))
+                if q and c and c[0] == 'c' and q[2] == mem:
+                    new = ('p', q, c, m.group(1), ver.get(m.group(1), -1), i)
+            m = PLACE.match(o[2])
+            if m:
+                new = ('c', m.group(1), 'ctx->gpr[%s]._u32[0] + %s' % (m.group(2), m.group(3)))
+                new += at(new[2])
+            m = RDQ.match(o[2])
+            rd = at(m.group(1)) + (mem,) if m else None
+            ver[d] = i
+            read.pop(d, None)
+            made.pop(d, None)
+            if rd and 'gpr[%s]' % d not in rd[0]:
+                read[d] = rd
+            if new and (new[0] == 'p' or 'gpr[%s]' % d not in new[2]):
+                made[d] = new
+        elif k == 'W':
+            m = WHOLE.match(o[2])
+            p = made.get(m.group(1)) if m else None
+            if p and p[0] == 'p' and p[1][2] == mem and at(o[1]) == p[1][:2] and at(p[2][2]) == p[2][3:] and \
+                    ver.get(p[3], -1) == p[4] and not liveo[i] >> int(m.group(1)) & 1:
+                res[i] = (p[2][1], p[2][2], p[3])
+                if not any(use[j] >> int(m.group(1)) & 1 or sync[j] for j in range(p[5] + 1, i)):
+                    put.add(p[5])
+            mem += 1
+            # what was read from another quadword would still be right, but nothing says which one this was
+    if not had and res:
+        first = {i: x for i, x in res.items() if code[i][1][0] == 'W'}
+        if put:
+            return one_word(code, dirty, need, sync, use, de, succ, pred, liveo, first, put)
+    return res
+
+
 def emit(F, rg, entries, sym, im, rsym):
     switch = [e for e in rg.cases]
     """The region's C function. entries: names of blocks it can be entered at."""
@@ -774,6 +936,7 @@ def emit(F, rg, entries, sym, im, rsym):
                 if not inq[p]:
                     inq[p] = 1
                     work.append(p)
+    word = one_word(code, dirty, need, sync, use, de, succ, pred, liveo)
     used = 0
     out = []
     targets = set()
@@ -797,10 +960,17 @@ def emit(F, rg, entries, sym, im, rsym):
         elif k == 'P':
             out.append('    ' + o[1])
         elif k == 'S':
-            if liveo[i] & de[i]:
+            if i in word:
+                out.append('    r%d = spu_r_rw(_ls, %s, %s);' % (o[1], loc(word[i][0]), loc(word[i][1])))
+            elif liveo[i] & de[i]:
                 out.append('    r%d = %s;' % (o[1], vec(o[2])))
         elif k == 'W':
-            out.append('    SPU_R_WR(%s, %s);' % (loc(o[1]), vec(o[2])))
+            if i in word:
+                f, at, v = word[i]
+                v = 'r%s' % v if f == 'd' else 'SPU_L0(r%s)' % v
+                out.append('    spu_r_w%s(_ls, %s, %s, %s);' % (f, loc(o[1]), loc(at), v))
+            else:
+                out.append('    SPU_R_WR(%s, %s);' % (loc(o[1]), vec(o[2])))
         elif k == 'Q':
             out.append('    ' + loc(o[1]))
         elif k == 'X':

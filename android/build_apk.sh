@@ -30,6 +30,14 @@ if [ -z "$shell" ] && { [ ! -f "$J/libmain.so" ] || [ "$DES_BUILD/libmain.so" -n
   "$STRIP" --strip-debug -o "$J/libmain.so" "$DES_BUILD/libmain.so"
 fi
 cp -f "$PREFIX/lib/libSDL2.so" "$J/"
+# The launcher's "Video driver": the hooks beside the game's library, the PanVK packages as assets (android/drivers).
+rm -f "$J/libhook_impl.so" "$J/libmain_hook.so"
+if [ "${DES_DRIVERS:-1}" != 0 ] && [ -f "$DES_BUILD/hooks/libmain_hook.so" ]; then
+  cp -f "$DES_BUILD/hooks/libhook_impl.so" "$DES_BUILD/hooks/libmain_hook.so" "$J/"
+  bash "$here/drivers/get_drivers.sh" "$here/app/build/driver-assets/drivers"
+else
+  rm -rf "$here/app/build/driver-assets"
+fi
 # The launcher icon, from your own disc's PIC1.PNG / ICON0.PNG (android/make_icon.py): into app/build/game-res,
 # which app/build.gradle gives the debug and release builds as their resources (over SDL's icon in src/main).
 # Without the game folder or Pillow the APK keeps SDL's icon.

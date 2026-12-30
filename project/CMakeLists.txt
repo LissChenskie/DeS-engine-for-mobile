@@ -409,6 +409,12 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 if(ANDROID)
     find_package(SDL2 REQUIRED)   # android_main.cpp: SDL_AndroidGetExternalStoragePath
     target_link_libraries(${PROJECT_NAME} PRIVATE SDL2::SDL2 android log)
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../android/drivers ${CMAKE_BINARY_DIR}/drivers)
+    target_link_libraries(${PROJECT_NAME} PRIVATE des_linkernsbypass)
+    # The launcher's choice of a Vulkan driver. A source, not a library: the backend's reference to it is weak.
+    target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../android/drivers/vk_driver_open.cpp)
+    file(GLOB DES_ENGINE2 ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_state.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_textures.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_program.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_draw.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_live.c)
+    target_sources(${PROJECT_NAME} PRIVATE ${DES_ENGINE2})   # docs/ENGINE2.md
     target_link_options(${PROJECT_NAME} PRIVATE
         -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--exclude-libs,ALL
         # The profile marks functions hot and unlikely; kept apart they fill 90 MB of code from one end, where the

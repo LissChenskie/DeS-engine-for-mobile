@@ -64,3 +64,4 @@ android/build/
 android/local.properties
 des.ini
 MOVED_TO.txt
+android/drivers/cache/

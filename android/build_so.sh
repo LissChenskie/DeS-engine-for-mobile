@@ -62,6 +62,6 @@ cmake -S "$DES_ROOT/project" -B "$DES_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Fast \
   fail "cmake could not configure the Android build (see the lines above)"
 jobs=; [ -n "${JOBS:-}" ] && jobs="-j $JOBS"
 # shellcheck disable=SC2086
-ninja -C "$DES_BUILD" $jobs DemonsSoulsRecomp || fail "the build failed (see the lines above)"
+ninja -C "$DES_BUILD" $jobs DemonsSoulsRecomp main_hook || fail "the build failed (see the lines above)"
 [ -f "$DES_BUILD/libmain.so" ] || fail "the build ended without $DES_BUILD/libmain.so"
 echo "built: $DES_BUILD/libmain.so ($(du -h "$DES_BUILD/libmain.so" | cut -f1))"

@@ -5295,7 +5295,27 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
          spu_wrch(ctx, SPU_WrEventAck, ctx->gpr[5]);
          ctx->gpr[60] = spu_rotqbyi(ctx->gpr[4], 8);
          ctx->gpr[59] = spu_shlqbyi(ctx->gpr[60], 4);
-@@ -6801,7 +6933,64 @@
+@@ -2669,7 +2801,19 @@
+         { SPU_DIRECT(ctx, 0x5400, spu_0001_at_0176E300_spu_func_00005400); }
+ }
+ 
++/* Engine 2 takes the draw; the old program's function still sets targets and viewport, ahead of the mark. */
++#include "../../../engine2/ds2_live.h"
++void spu_0001_at_0176E300_spu_func_00007D70(spu_context* ctx);
++static __attribute__((noinline)) void des_engine2(spu_context* ctx, uint32_t cmd, uint32_t carried)
++{
++    const u128 r0 = ctx->gpr[0];
++    ctx->gpr[0] = spu_link(0x5480); { int32_t _si = (int32_t)ctx->image_id; ctx->host_depth++; spu_0001_at_0176E300_spu_func_00007D70(ctx); spu_drain_call(ctx, 0x5480); ctx->host_depth--; spu_img_restore(ctx, _si); }
++    ctx->gpr[0] = r0;
++    ds2_live_draw(ctx->ls, cmd, carried);
++    ctx->pc = ctx->gpr[0]._u32[0] & 0x3FFFCu;
++}
+ void spu_0001_at_0176E300_spu_func_00005400(spu_context* ctx) {
++        if (ds2_live_on()) { des_engine2(ctx, 32, 0); return; }                 /* docs/ENGINE2.md */
+         /* nop */;
+         /* branch hint (ignored) */;
+         /* nop */;
+@@ -6801,7 +6945,67 @@
          { SPU_DIRECT(ctx, 0x8E18, spu_0001_at_0176E300_spu_func_00008E18); }
  }
  
@@ -5309,6 +5329,9 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
 +    if (left < 2u || left > 32u) return;
 +    left--;
 +    uint32_t a = ctx->gpr[22]._u32[0], b = ctx->gpr[67]._u32[0];
++    /* quadwords, not lines of 64 bytes: the tables of the game are not aligned to those, and this never ran */
++    if (((a | b) & 15u) || a > SPU_LS_SIZE - 0x1000u || b > SPU_LS_SIZE - 0x1000u || a < 0x800u || b < 0x800u ||
++        (a > b ? a - b : b - a) < 0x1000u) return;
 +    uint64_t m[2][2];                                   /* r56, r57: high half, low half */
 +    for (int h = 0; h < 2; h++)
 +        for (int k = 0; k < 2; k++)
@@ -5355,12 +5378,12 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
 +#endif
  void spu_0001_at_0176E300_spu_func_00008E18(spu_context* ctx) {
 +#if defined(__ARM_NEON)
-+        if (((ctx->gpr[22]._u32[0] | ctx->gpr[67]._u32[0]) & 63u) == 0u && !g_spu_ls_watch_n) spu0001_const_diff(ctx);
++        if (!g_spu_ls_watch_n) spu0001_const_diff(ctx);
 +#endif
  loc_00008E18:
          ctx->gpr[17] = spu_ai(ctx->gpr[22], -64);
          ctx->gpr[42] = spu_rotqmbii(ctx->gpr[56], -4);
-@@ -9711,7 +9900,34 @@
+@@ -9711,7 +9915,34 @@
          { SPU_DIRECT(ctx, 0xB6F0, spu_0001_at_0176E300_spu_func_0000B6F0); }
  }
  
@@ -5395,7 +5418,23 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
  loc_0000B6F0:
          ctx->gpr[79] = spu_il(8);
          ctx->gpr[43] = spu_ls_read128(ctx, ctx->gpr[16]._u32[0] + 0x0);
-@@ -18487,3 +18703,510 @@
+@@ -11073,6 +11304,7 @@
+ }
+ 
+ void spu_0001_at_0176E300_spu_func_0000CA40(spu_context* ctx) {
++        if (ds2_live_on()) { des_engine2(ctx, 33, 0); return; }
+         /* nop */;
+         /* branch hint (ignored) */;
+         /* nop */;
+@@ -12567,6 +12799,7 @@
+ }
+ 
+ void spu_0001_at_0176E300_spu_func_0000DEE0(spu_context* ctx) {
++        if (ds2_live_on()) { des_engine2(ctx, 31, 0); return; }
+         ctx->gpr[7] = spu_il(10192);
+         /* branch hint (ignored) */;
+         ctx->gpr[5] = spu_il(7024);
+@@ -18487,3 +18720,533 @@
      for (const spu_func_entry* e = spu_function_table; e->func; ++e)
          spu_register_function(e->addr, e->func);
  }
@@ -5439,8 +5478,10 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
 +    if (m < 0) { const char* e = getenv("DES_DISPQ_FAST"); m = e && e[0] >= '0' && e[0] <= '1' ? e[0] - '0' : 1; }
 +    return m;
 +}
++#include "ds2_trace.h"   /* docs/ENGINE2.md */
 +static unsigned des_dispq_fast(spu_context* ctx)
 +{
++    if (ds2_tracing()) return 0;                       /* every command on the ordinary path, where it is recorded */
 +    uint8_t* const ls = ctx->ls;
 +    const uint32_t ctl = des_dispq_ls32(ctx, 0x1348C) & ~127u;   /* the control line holds its own address */
 +    uint32_t c = des_dispq_ls32(ctx, 0x13400);
@@ -5451,12 +5492,31 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
 +    unsigned n = 0, set = 0;
 +    uint32_t last = 0;
 +    int plain = -1;
++    const int engine2 = ds2_live_on();                 /* state and draws too: only the rare commands take the old path */
 +    while (n < 512u) {
-+        const uint32_t next = c + 16u;
++        uint32_t next = c + 16u;
 +        if (next == p) break;                          /* the last one waiting */
 +        const uint8_t* const e = vm_base + c;
 +        const uint32_t t = (uint32_t)e[3] - 1u;        /* the command is the word's low byte */
 +        if (t > 36u) break;
++        if (engine2 && t != 6u && t != 7u) {
++            if (t == 18u || t == 20u || t == 31u || t == 33u) {   /* constants, or a draw's vertices, follow the command */
++                const uint32_t behind = (uint32_t)e[0] << 16 | (uint32_t)e[1] << 8 | e[2];
++                if (t > 30u && (behind > DS2_CARRIED_LARGEST || (behind & 15u))) break;
++                next += behind;
++            } else if (t == 8u) next += 16u;
++            if (next == p || (p > c && p < next)) break;
++            if (t >= 30u && t <= 33u) {                /* a draw */
++                if (!(des_dispq_ls32(ctx, 0x13384) > des_dispq_ls32(ctx, 0x13388))) break;     /* the output buffer is full */
++                memcpy(ls + 0x13560, e, 16);
++                memcpy(ls + 0x1335C, ls + 0x13388, 4);  /* where this command's output starts */
++                const uint32_t pc = ctx->pc;
++                des_engine2(ctx, t + 1u, t & 1u ? c + 16u : 0);
++                ctx->pc = pc;
++            } else if (!ds2_live_state(ls, e, c)) break;
++            last = c; c = next; n++;
++            continue;
++        }
 +        const uint32_t pc = des_dispq_ls32(ctx, (table + t * 4u) & 0x3FFFCu);
 +        uint32_t w1; memcpy(&w1, e + 4, 4); w1 = __builtin_bswap32(w1);
 +        if (pc != 0x4958u && pc != 0x49C0u) break;
@@ -5646,6 +5706,8 @@ diff -ruN a/spu/spu_0001_at_0176E300/spu_recomp.c b/spu/spu_0001_at_0176E300/spu
 +        ctx->gpr[0] = spu_link(0x4734); si_4734 = (int32_t)ctx->image_id; goto L_C358;   /* a host call leaves pc as it is */
 +R_4734: ctx->image_id = ctx->module_img_a00 ? ctx->module_img_a00 : si_4734;
 +        ctx->gpr[5] = spu_ls_read128(ctx, 0x13560);
++        if (__builtin_expect(g_ds2_trace > 0, 0)) ds2_trace_command(ctx, ctx->gpr[73]._u32[0]);
++        if (ds2_live_on()) ds2_live_other_command(ctx->ls[0x13563]);
 +        ctx->gpr[69] = spu_andi(ctx->gpr[5], 255);
 +        ctx->gpr[68] = spu_ai(ctx->gpr[69], -1);
 +        ctx->gpr[67] = spu_shli(ctx->gpr[68], 2);

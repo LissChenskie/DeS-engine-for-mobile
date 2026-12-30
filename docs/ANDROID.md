@@ -102,6 +102,11 @@ one frame's passes, `VK_SYNC_STATS=1` shows the waits; `[hitch-box]` lines name 
   (`VK_STATE_SKIP=0`: all of it).
 - Measured on the Galaxy A51 in Boletaria, 720p, about 667 draws a frame, standing still: 22.3 -> 23.6 fps with everything in this
   section since the regions, except the Vulkan state (one run each).
+- **Page watching** (`runtime/memory/pagewatch.c`, `PS3_PAGEWATCH=0`: off): geometry, indices and textures that have not changed for
+  a while are write-protected, and the first write to one faults once. Until then they count as unchanged without being read;
+  before, samples of every one were hashed each frame. Pages written all the time are left alone.
+- **SPU words**: a load or store of one word is one ARM instruction instead of a 16-byte load and a shuffle.
+- **SPU jobs** may use the slow cores too, after the fast ones: +4.0 % in a comparison inside one run (3 of 3).
 - **Debug switches** in system calls are read from the environment once (`ps3emu/env_once.h`).
 - **Shadow comparison in hardware** (`VK_SHADOW_HW=1`) is off: it made the scene white.
 - **System calls by name** are found through a hash index; the linear search of 1,253 entries took a quarter of the physics
@@ -314,7 +319,12 @@ row; touch works on every choice.
 | Resolution | 720p, 540p, 480p, 360p | `DES_RES_SCALE` |
 | Screen | 120 Hz, System | `DES_DISPLAY_HZ=0` for System |
 | FPS counter | On, Off | `DES_SHOW_FPS=0`: none |
+| Video driver | Phone's, A51, soulexit, JimVulkan | `DES_VK_DRIVER`: an open PanVK driver for this app alone, no root (`android/drivers/README.md`) |
+| New engine | Off, On | `DES_ENGINE2`: the rewritten drawing path (docs/ENGINE2.md), under test |
 | Game files | Phone, SD card | moves them (tap twice); saves stay on the phone. Not tested on a device |
+
+The video drivers other than the phone's are test builds for Mali GPUs: the picture may be wrong and the phone may hang. When one
+gives no picture, the next start says so and goes back to the phone's driver.
 
 The choices are kept in `files/launcher.ini` (KEY=VALUE lines; a default writes no line). `android_main.cpp`
 applies it first and `files/des.ini` after it, so a des.ini still decides everything it names; the screen says

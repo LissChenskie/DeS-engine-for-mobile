@@ -66,6 +66,11 @@ What is being worked on now. No dates: things ship when they work.
   recompiled game: ideas for the ARM build, such as guest loads without a range test (`lift_opt.py`, pass `direct`)
   and the number of Havok's SPU tasks (`DES_HAVOK_TASKS`).
 
+- **libadrenotools** and **liblinkernsbypass** by Billy Laws (BSD 2-Clause): opening Android's Vulkan loader with another driver
+  (`android/drivers`).
+- **PanVK builds for Mali GPUs** (Mesa), downloaded at build time for the launcher's "Video driver":
+  [soulexit](https://github.com/soulexit/panvk-exynos9611) (two packages), [JimVulkan](https://github.com/JimVulkan/mali-panvk).
+
 ## Documentation
 
 - [README](../README.md): setup, controls and options

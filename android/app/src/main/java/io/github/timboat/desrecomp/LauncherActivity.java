@@ -152,6 +152,7 @@ public class LauncherActivity extends Activity {
         private File card;
         private int asked = -1;       // the storage choice waiting for its second tap
         private volatile String moving, moveError;
+        private String driverFailed;  // the driver whose last start gave no picture
         private int focus;            // a row of opts, or opts.size() = Play
         private float u = 40;         // a twentieth of the height, in pixels
 
@@ -207,6 +208,10 @@ public class LauncherActivity extends Activity {
                             "For mid-range GPUs such as the Galaxy A51's Mali-G72.",
                             "The least GPU work. Small text gets hard to read." }));
             opts.get(2).sel = midRange(ctx) ? 1 : 0;
+            opts.add(new Opt("New engine", "DES_ENGINE2",
+                    new String[] { "Off", "On" }, new String[] { "", "1" },
+                    new String[] { "Drawing goes the old, proven way.",
+                            "The rewritten drawing path. Under test: turn it off if the picture is wrong." }));
             opts.add(new Opt("Shadow size", "DES_SHADOW_RES",
                     new String[] { "1024", "Game's", "3072", "4096" }, new String[] { "1024", "", "3072", "4096" },
                     new String[] { "A quarter of the shadow map's pixels: the least GPU work, coarser shadow edges.",
@@ -222,6 +227,19 @@ public class LauncherActivity extends Activity {
             opts.add(new Opt("FPS counter", "DES_SHOW_FPS",
                     new String[] { "On", "Off" }, new String[] { "1", "0" },
                     new String[] { "Frames a second in the top left corner.", "No counter." }));
+            List<String> drv = Drivers.available(ctx);
+            if (!drv.isEmpty()) {
+                String[] l = new String[drv.size() + 1], v = new String[l.length], h = new String[l.length];
+                l[0] = "Phone's"; v[0] = "";
+                h[0] = "The driver the phone came with.";
+                for (int i = 1; i < l.length; i++) {
+                    v[i] = drv.get(i - 1);
+                    l[i] = Drivers.name(v[i]).replace("PanVK ", "");
+                    h[i] = Drivers.name(v[i]) + ", an open test driver, no root. The picture may be wrong and the phone may hang;"
+                            + " if no picture comes, the next start uses the phone's driver.";
+                }
+                opts.add(new Opt("Video driver", Drivers.KEY, l, v, h));
+            }
             card = GameStorage.card(ctx);
             if (haveGame && (gameDir.equals(GameStorage.phone(ctx)) || gameDir.equals(card))) {
                 storage = new Opt("Game files", "",
@@ -239,6 +257,12 @@ public class LauncherActivity extends Activity {
                 String v = o == storage ? null : ini.get(o.key);
                 if (v == null) continue;
                 for (int i = 0; i < o.values.length; i++) if (o.values[i].equals(v) && !o.off[i]) o.sel = i;
+            }
+            driverFailed = Drivers.failed(ctx);
+            if (driverFailed != null) {      // back to the phone's driver, until it is chosen again
+                for (Opt o : opts) if (o.key.equals(Drivers.KEY)) o.sel = 0;
+                save();
+                Drivers.clearFailed(ctx);
             }
             Map<String, String> des = readIni(new File(dir, "des.ini"));
             for (Opt o : opts) if (des.containsKey(o.key)) overridden.add(o.title);
@@ -412,6 +436,9 @@ public class LauncherActivity extends Activity {
             else if (!haveGame)
                 y = para(c, "The game files are not on this device yet. On the computer that built the app, run "
                         + "android/push_game.sh with this device connected.", lx, y, colW, 0.66f * u, WARN);
+            if (driverFailed != null)
+                y = para(c, Drivers.name(driverFailed) + " gave no picture last time. The phone's own driver is chosen again.",
+                        lx, y, colW, 0.6f * u, WARN);
             if (!overridden.isEmpty())
                 para(c, "des.ini on this device sets " + String.join(", ", overridden)
                         + " itself: its values win over the choices here.", lx, y, colW, 0.6f * u, WARN);
@@ -432,16 +459,17 @@ public class LauncherActivity extends Activity {
             // Right: the settings, one row each; the focused one is marked and explained underneath.
             final float rx = W * 0.44f, rw = W - rx - 1.6f * u;
             final float rowH = Math.min(2.05f, 13.6f / opts.size()) * u, top = 1.6f * u, labelW = 6.0f * u;
+            final float chipH = Math.min(1.4f * u, rowH - 0.14f * u);     // many rows: lower chips, never overlapping ones
             for (int r = 0; r < opts.size(); r++) {
                 Opt o = opts.get(r);
                 final float ry = top + r * rowH;
                 final boolean f = focus == r;
-                if (f) { p.setStyle(Paint.Style.FILL); p.setColor(GOLD); c.drawRect(rx - 0.5f * u, ry + 0.2f * u, rx - 0.38f * u, ry + 1.5f * u, p); }
-                text(c, o.title, rx, ry + 1.1f * u, 0.74f * u, f ? INK : DIM, sans, 0.02f);
+                if (f) { p.setStyle(Paint.Style.FILL); p.setColor(GOLD); c.drawRect(rx - 0.5f * u, ry + 0.2f * u, rx - 0.38f * u, ry + 0.1f * u + chipH, p); }
+                text(c, o.title, rx, ry + 0.15f * u + 0.5f * chipH + 0.25f * u, 0.74f * u, f ? INK : DIM, sans, 0.02f);
                 final float cw = (rw - labelW) / Math.max(3, o.labels.length) - 0.3f * u;
                 for (int i = 0; i < o.labels.length; i++) {
                     RectF b = o.chip[i];
-                    b.set(rx + labelW + i * (cw + 0.3f * u), ry + 0.15f * u, rx + labelW + i * (cw + 0.3f * u) + cw, ry + 1.55f * u);
+                    b.set(rx + labelW + i * (cw + 0.3f * u), ry + 0.15f * u, rx + labelW + i * (cw + 0.3f * u) + cw, ry + 0.15f * u + chipH);
                     final boolean on = o.sel == i;
                     p.setStyle(Paint.Style.FILL); p.setColor(on ? (f ? GOLD : 0xFF4A4334) : 0x66101012);
                     c.drawRoundRect(b, 0.14f * u, 0.14f * u, p);
@@ -449,6 +477,8 @@ public class LauncherActivity extends Activity {
                     c.drawRoundRect(b, 0.14f * u, 0.14f * u, p);
                     p.setStyle(Paint.Style.FILL); p.setTypeface(sans); p.setTextSize(0.68f * u); p.setLetterSpacing(0.02f);
                     p.setTextAlign(Paint.Align.CENTER);
+                    final float textW = p.measureText(o.labels[i]);
+                    if (textW > cw - 0.2f * u) p.setTextSize(0.68f * u * (cw - 0.2f * u) / textW);
                     p.setColor(o.off[i] ? 0xFF55524B : on ? (f ? BG : INK) : DIM);
                     c.drawText(o.labels[i], b.centerX(), b.centerY() + 0.24f * u, p);
                 }
