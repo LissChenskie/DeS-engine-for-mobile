@@ -4618,7 +4618,15 @@ diff -ruN a/recompiled/ppu_recomp_102.cpp b/recompiled/ppu_recomp_102.cpp
 diff -ruN a/recompiled/ppu_recomp_103.cpp b/recompiled/ppu_recomp_103.cpp
 --- a/recompiled/ppu_recomp_103.cpp
 +++ b/recompiled/ppu_recomp_103.cpp
-@@ -242,12 +242,14 @@
+@@ -172,6 +172,7 @@
+ /* The guest timebase (mftb/mftbu): one global monotonic clock scaled to the
+  * PS3's 79.8 MHz, provided by the runtime (runtime/syscalls/sys_timer.c). */
+ #ifdef __cplusplus
++extern "C" void ds2_physics_stage(int, uint32_t, int);   /* engine2/ds2_physics.h */
+ extern "C" uint64_t ppu_timebase_now(void);
+ #else
+ extern uint64_t ppu_timebase_now(void);
+@@ -242,12 +243,14 @@
  
  /* Drain pending trampolines after any call that might set g_trampoline_fn.
   * Converts cross-fragment fallthrough chains into iterative loops. */
@@ -4633,6 +4641,106 @@ diff -ruN a/recompiled/ppu_recomp_103.cpp b/recompiled/ppu_recomp_103.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
+@@ -1040,7 +1043,10 @@
+         ctx->gpr[0] = ctx->lr;
+         vm_write64(ctx->gpr[1] + 0x80, ctx->gpr[0]);
+         ctx->gpr[3] = vm_read32(ctx->gpr[3] + 0x8);
++    ds2_physics_stage(0, (uint32_t)ctx->gpr[3], 0);   /* engine2/ds2_physics.h */
++    ds2_physics_stage(1, 0, 0);   /* engine2/ds2_physics.h */
+         ctx->lr = 0x011BC54C; func_011E50E8(ctx); DRAIN_TRAMPOLINE(ctx);
++    ds2_physics_stage(1, 0, 1);   /* engine2/ds2_physics.h */
+         /* nop */;
+         ctx->gpr[0] = vm_read64(ctx->gpr[1] + 0x80);
+         ctx->gpr[1] = ctx->gpr[1] + (int64_t)(0x70);
+@@ -40442,7 +40448,9 @@
+         ctx->gpr[3] = ctx->gpr[31] | ctx->gpr[31];
+         ctx->gpr[4] = ctx->gpr[30] | ctx->gpr[30];
+         ctx->gpr[5] = ctx->gpr[28] | ctx->gpr[28];
++    ds2_physics_stage(2, 0, 0);   /* engine2/ds2_physics.h */
+         ctx->lr = 0x011DED80; func_011E7510(ctx); DRAIN_TRAMPOLINE(ctx);
++    ds2_physics_stage(2, 0, 1);   /* engine2/ds2_physics.h */
+         /* nop */;
+         /* nop */;
+ loc_011DED88:
+@@ -40553,7 +40561,9 @@
+         ctx->gpr[3] = ctx->gpr[31] | ctx->gpr[31];
+         ctx->gpr[4] = ctx->gpr[30] | ctx->gpr[30];
+         ctx->gpr[5] = ctx->gpr[28] | ctx->gpr[28];
++    ds2_physics_stage(3, 0, 0);   /* engine2/ds2_physics.h */
+         ctx->lr = 0x011DEF04; func_011E6470(ctx); DRAIN_TRAMPOLINE(ctx);
++    ds2_physics_stage(3, 0, 1);   /* engine2/ds2_physics.h */
+         /* nop */;
+         goto loc_011DED88;
+ loc_011DEF0C:
+@@ -40570,7 +40580,9 @@
+         ctx->gpr[3] = ctx->gpr[31] | ctx->gpr[31];
+         ctx->gpr[4] = ctx->gpr[30] | ctx->gpr[30];
+         ctx->gpr[5] = ctx->gpr[28] | ctx->gpr[28];
++    ds2_physics_stage(4, 0, 0);   /* engine2/ds2_physics.h */
+         ctx->lr = 0x011DEF40; func_011E5860(ctx); DRAIN_TRAMPOLINE(ctx);
++    ds2_physics_stage(4, 0, 1);   /* engine2/ds2_physics.h */
+         /* nop */;
+         goto loc_011DED88;
+ loc_011DEF48:
+@@ -47719,7 +47731,9 @@
+         ctx->gpr[3] = ctx->gpr[30] | ctx->gpr[30];
+         ctx->gpr[4] = ctx->gpr[29] | ctx->gpr[29];
+         ctx->gpr[5] = ctx->gpr[28] | ctx->gpr[28];
++    ds2_physics_stage(2, 0, 0);   /* engine2/ds2_physics.h */
+         ctx->lr = 0x011E53C0; func_011E7510(ctx); DRAIN_TRAMPOLINE(ctx);
++    ds2_physics_stage(2, 0, 1);   /* engine2/ds2_physics.h */
+         /* nop */;
+         /* nop */;
+ loc_011E53C8:
+@@ -47817,7 +47831,9 @@
+         ctx->gpr[3] = ctx->gpr[30] | ctx->gpr[30];
+         ctx->gpr[4] = ctx->gpr[29] | ctx->gpr[29];
+         ctx->gpr[5] = ctx->gpr[28] | ctx->gpr[28];
++    ds2_physics_stage(3, 0, 0);   /* engine2/ds2_physics.h */
+         ctx->lr = 0x011E5514; func_011E6470(ctx); DRAIN_TRAMPOLINE(ctx);
++    ds2_physics_stage(3, 0, 1);   /* engine2/ds2_physics.h */
+         /* nop */;
+         goto loc_011E53C8;
+ loc_011E551C:
+@@ -47834,14 +47850,18 @@
+         ctx->gpr[3] = ctx->gpr[30] | ctx->gpr[30];
+         ctx->gpr[4] = ctx->gpr[29] | ctx->gpr[29];
+         ctx->gpr[5] = ctx->gpr[28] | ctx->gpr[28];
++    ds2_physics_stage(4, 0, 0);   /* engine2/ds2_physics.h */
+         ctx->lr = 0x011E5550; func_011E5860(ctx); DRAIN_TRAMPOLINE(ctx);
++    ds2_physics_stage(4, 0, 1);   /* engine2/ds2_physics.h */
+         /* nop */;
+         goto loc_011E53C8;
+ loc_011E5558:
+         ctx->gpr[3] = ctx->gpr[30] | ctx->gpr[30];
+         ctx->gpr[4] = ctx->gpr[29] | ctx->gpr[29];
+         ctx->gpr[5] = ctx->gpr[28] | ctx->gpr[28];
++    ds2_physics_stage(2, 0, 0);   /* engine2/ds2_physics.h */
+         ctx->lr = 0x011E5568; func_011E7510(ctx); DRAIN_TRAMPOLINE(ctx);
++    ds2_physics_stage(2, 0, 1);   /* engine2/ds2_physics.h */
+         /* nop */;
+         /* nop */;
+ loc_011E5570:
+@@ -47866,7 +47886,9 @@
+         ctx->gpr[3] = ctx->gpr[30] | ctx->gpr[30];
+         ctx->gpr[4] = ctx->gpr[29] | ctx->gpr[29];
+         ctx->gpr[5] = ctx->gpr[28] | ctx->gpr[28];
++    ds2_physics_stage(3, 0, 0);   /* engine2/ds2_physics.h */
+         ctx->lr = 0x011E55BC; func_011E6470(ctx); DRAIN_TRAMPOLINE(ctx);
++    ds2_physics_stage(3, 0, 1);   /* engine2/ds2_physics.h */
+         /* nop */;
+         goto loc_011E5570;
+ loc_011E55C4:
+@@ -47883,7 +47905,9 @@
+         ctx->gpr[3] = ctx->gpr[30] | ctx->gpr[30];
+         ctx->gpr[4] = ctx->gpr[29] | ctx->gpr[29];
+         ctx->gpr[5] = ctx->gpr[28] | ctx->gpr[28];
++    ds2_physics_stage(4, 0, 0);   /* engine2/ds2_physics.h */
+         ctx->lr = 0x011E55F8; func_011E5860(ctx); DRAIN_TRAMPOLINE(ctx);
++    ds2_physics_stage(4, 0, 1);   /* engine2/ds2_physics.h */
+         /* nop */;
+         goto loc_011E5570;
+ loc_011E5600:
 diff -ruN a/recompiled/ppu_recomp_104.cpp b/recompiled/ppu_recomp_104.cpp
 --- a/recompiled/ppu_recomp_104.cpp
 +++ b/recompiled/ppu_recomp_104.cpp
@@ -6054,7 +6162,23 @@ diff -ruN a/spu/spu_0008_at_017EBB00/spu_recomp.c b/spu/spu_0008_at_017EBB00/spu
 diff -ruN a/spu/spu_0009_at_0180E700/spu_recomp.c b/spu/spu_0009_at_0180E700/spu_recomp.c
 --- a/spu/spu_0009_at_0180E700/spu_recomp.c
 +++ b/spu/spu_0009_at_0180E700/spu_recomp.c
-@@ -10109,7 +10109,9 @@
+@@ -195,6 +195,7 @@
+ }
+ 
+ void spu_0009_at_0180E700_spu_func_00003258(spu_context* ctx) {
++        { extern int ds2_animation_job(const uint8_t*, uint32_t, int); if (ds2_animation_job(ctx->ls, ctx->gpr[3]._u32[0], 0)) { SPU_RET(ctx); } }   /* engine2/ds2_tasks.c */
+         ctx->gpr[8] = spu_ls_read128(ctx, 0xDDD0);
+         spu_ls_write128(ctx, ctx->gpr[1]._u32[0] + -0x70, ctx->gpr[86]);
+         ctx->gpr[86] = spu_ori(ctx->gpr[3], 0);
+@@ -771,6 +772,7 @@
+ }
+ 
+ void spu_0009_at_0180E700_spu_func_000039D8(spu_context* ctx) {
++        { extern int ds2_animation_job(const uint8_t*, uint32_t, int); if (ds2_animation_job(ctx->ls, ctx->gpr[3]._u32[0], 1)) { SPU_RET(ctx); } }   /* engine2/ds2_tasks.c */
+         ctx->gpr[4] = spu_il(-704);
+         spu_ls_write128(ctx, ctx->gpr[1]._u32[0] + -0xC0, ctx->gpr[91]);
+         ctx->gpr[91] = spu_ori(ctx->gpr[3], 0);
+@@ -10109,7 +10111,9 @@
  }
  
  void spu_0009_at_0180E700_spu_func_0000B538(spu_context* ctx) {
@@ -6065,7 +6189,7 @@ diff -ruN a/spu/spu_0009_at_0180E700/spu_recomp.c b/spu/spu_0009_at_0180E700/spu
          spu_wrch(ctx, SPU_WrEventAck, ctx->gpr[28]);
          { SPU_DIRECT(ctx, 0xB49C, spu_0009_at_0180E700_spu_func_0000B49C); }
  }
-@@ -10218,7 +10220,11 @@
+@@ -10218,7 +10222,11 @@
          ctx->gpr[33] = spu_ai(ctx->gpr[7], 14);
          ctx->gpr[31] = spu_rotqby(ctx->gpr[32], ctx->gpr[33]);
          ctx->gpr[30] = spu_ceqh(ctx->gpr[31], ctx->gpr[14]);
@@ -7153,3 +7277,14 @@ diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu
          { SPU_DIRECT(ctx, 0x6408, spu_0010_at_0181A180_spu_func_00006408); }
  }
  
+diff -ruN a/spu/spu_0003_at_01786F00/spu_recomp.c b/spu/spu_0003_at_01786F00/spu_recomp.c
+--- a/spu/spu_0003_at_01786F00/spu_recomp.c
++++ b/spu/spu_0003_at_01786F00/spu_recomp.c
+@@ -3179,6 +3179,7 @@
+         ctx->gpr[6] = spu_ori(ctx->gpr[8], 0);
+         spu_wrch(ctx, MFC_WrTagUpdate, ctx->gpr[6]);
+         ctx->gpr[3] = spu_rdch(ctx, MFC_RdTagStat);
++        { extern int ds2_movement_job(uint8_t*); ds2_movement_job(ctx->ls + ((ctx->gpr[1]._u32[0] + 80) & 0x3FFFF)); }   /* engine2/ds2_tasks.c */
+         ctx->gpr[11] = spu_ila(0x9628);
+         ctx->gpr[10] = spu_ls_read128(ctx, ctx->gpr[1]._u32[0] + 0x30);
+         ctx->gpr[3] = spu_cwd(ctx->gpr[1], 0);
