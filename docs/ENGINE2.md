@@ -68,8 +68,36 @@ Boletaria at 720p: the picture is right; 24.3 and 23.8 fps against 23.5 with the
 `engine2/check.sh <trace>` needs no phone. On 6481 recorded draws the state, constants and draws after the ring are those of the
 plain front, and that one equals the old program's in what the recording can show.
 
-**The GPU at 720p.** `VK_GPU_TIMES=1` counts the time inside command buffers and, apart from it, the time between them. In the heavy
-place (30 Dec, 25 fps) that was 34.6 ms a frame and 5.5 between; in Boletaria (23.8 fps) 41.4 and 20.1, which is more than the
-42 ms a frame lasted, so the second pair cannot be taken literally. The largest pass is the world, 8 to 14 ms. 60 fps leaves 16.7.
+**What limits Boletaria (30 Dec, engine 2, one run each).** 720p 23.8 fps, 360p 27.1: a quarter of the pixels gives 14 %, so pixel
+work is not the main limit there and `VK_GPU_TIMES` figures must not be read as if it were. All eight cores are close to full. Of the
+processor time the SPU jobs take 26 %, the sound synthesis 13 %, the drawing thread 10 %, HighGraphics 8 %; the jobs' threads wait for
+a free core even longer than they run.
 
-Skinning is already done by the game's own vertex programs. The costly SPU jobs 0004 and 0005 look like particle effects.
+Skinning is already done by the game's own vertex programs.
+
+**SPU programs replaced by functions of our own (`ds2_tasks.c`, `DES_NATIVE_TASKS=0` = none):**
+
+| Program | What it is | Now |
+|---|---|---|
+| 0003 | movement of particles, then starts 0004 or 0005 | `ds2_movement.c`; the old program only fetches the job and starts the next one |
+| 0004, 0005 | particles to vertices | `ds2_particles.c`, on the job's thread and two helpers |
+| 0009 | Havok Animation: sampling, blending, local to model | `ds2_animation.c`; the old program only fetches jobs |
+| 0006, 0007, 0008 | Havok physics: step, collisions, ray casts | old; about 5 % of the job time |
+| 0010 | sound: the synthesizer | the voices: `ds2_sound.c`; orders, master effects and output old |
+| 0011 | sound: mixing with effects (convolution, ATRAC) | old |
+
+Particles, animation and voices were compared with the old programs on the PC, on made-up data (`ds2_*_check.c`); the movement was not.
+
+## The next architecture (decided 2026-12-30; of point 1 the functions above exist)
+
+Not faster pieces of the old chain: whole links of it go.
+
+1. **Jobs without a PS3.** Now: an imitation of SPURS, 14 job threads, 256 KB of local store each, copies in and out, over 300
+   wakeups a frame. New: one job system, a few workers pinned to cores, jobs that are plain functions working on the game's memory
+   in place. A lifted program can run on a worker until its native function exists.
+2. **A scene that is kept.** Now: about 600 draws described anew each frame and carried through the dispatcher, the command stream,
+   its walker and a register file. New: the drawing thread reads the game's queue itself and keeps each draw as an object (pipeline,
+   geometry, textures); a frame gives only what changed. Dispatcher thread, stream and register file go.
+3. **Sound as a mixer of its own** on one slow core, instead of the synthesizer's SPU program.
+4. **Drawing apart from game logic.** The kept scene allows a picture between two logic steps, with positions in between. Only if
+   the GPU can draw 720p often enough, which is not known.

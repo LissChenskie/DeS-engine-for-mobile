@@ -6866,7 +6866,15 @@ diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu
  loc_00002C20:
          ctx->gpr[30] = spu_fa(ctx->gpr[9], ctx->gpr[5]);
          ctx->gpr[32] = spu_ls_read128(ctx, ctx->gpr[7]._u32[0] + 0x0);
-@@ -7215,7 +7948,270 @@
+@@ -7093,6 +7826,7 @@
+ }
+ 
+ void spu_0010_at_0181A180_spu_func_00006230(spu_context* ctx) {
++        { extern int ds2_sound_job(uint8_t*, uint32_t, uint32_t); if (ds2_sound_job(ctx->ls, ctx->gpr[3]._u32[0], ctx->gpr[4]._u32[0])) { ctx->gpr[3] = spu_ai(ctx->gpr[3], 3072); SPU_RET(ctx); } }   /* engine2/ds2_tasks.c */
+         ctx->gpr[2] = spu_il(21440);
+         /* branch hint (ignored) */;
+         ctx->gpr[6] = spu_il(13200);
+@@ -7215,7 +7949,270 @@
          { SPU_DIRECT(ctx, 0x63C8, spu_0010_at_0181A180_spu_func_000063C8); }
  }
  
@@ -7137,7 +7145,7 @@ diff -ruN a/spu/spu_0010_at_0181A180/spu_recomp.c b/spu/spu_0010_at_0181A180/spu
  loc_000063C8:
          ctx->gpr[8] = spu_ai(ctx->gpr[8], 1);
          ctx->gpr[52] = spu_ls_read128(ctx, ctx->gpr[7]._u32[0] + 0x0);
-@@ -7233,6 +8229,7 @@
+@@ -7233,6 +8230,7 @@
          spu_ls_write128(ctx, ctx->gpr[6]._u32[0] + 0xC00, ctx->gpr[46]);
          ctx->gpr[6] = spu_ai(ctx->gpr[6], 16);
          if (ctx->gpr[45]._u32[0] == 0) goto loc_000063C8;
