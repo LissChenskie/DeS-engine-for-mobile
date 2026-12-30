@@ -1,0 +1,183 @@
+#version 450
+/* A cluster of particles on the video chip: what ds2_particles.c does for four at a time, one invocation a particle.
+ * The processor copies the game's arrays as they are (big-endian), the curves it has read, and what is the cluster's own.
+ * The vertices come out in the formats the pipeline of the draw takes, so the game's own vertex program goes on with them.
+ * The angle is not made here: the game's memory keeps it from call to call, so the processor turns the particles. */
+layout(local_size_x = 32) in;
+layout(std430, set = 0, binding = 0) readonly buffer In { uint d[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Out { uint o[]; };
+layout(push_constant) uniform Push { uint job, to, words, slots; };      /* words of a vertex, attributes of it */
+
+/* The job, in words from `job`. The curves: count, kind, length, offset of the times, offset of the values. */
+#define J_FIRST 0u
+#define J_LAST 1u
+#define J_PLACES 2u
+#define J_COUNT 3u
+#define J_FLAGS 4u          /* 1: lit   2: far ones first */
+#define J_ACROSS 5u
+#define J_FRAMES 6u
+#define J_NOW 7u
+#define J_SIZE 8u           /* width, height */
+#define J_FRAME_UV 10u
+#define J_SHARE 12u
+#define J_PACKED 13u        /* three */
+#define J_POS 16u           /* offsets of the arrays: positions, birth, fx, fy, first frame (0: none), angle */
+#define J_BIRTH 17u
+#define J_FX 18u
+#define J_FY 19u
+#define J_START 20u
+#define J_ANGLE 21u
+#define J_BASE 24u          /* four floats each from here */
+#define J_PLACE 28u
+#define J_FLAT 44u
+#define J_EYE 52u
+#define J_N 56u
+#define J_LIGHT 60u
+#define J_AXES 76u          /* xx, xy, yx, yy */
+#define J_CURVES 92u        /* frame, colour, width, height: five words each */
+#define J_ATTRS 112u        /* first word in the game's vertex | kind << 8 | first word in ours << 16 */
+
+const float PI = 3.14159274;
+
+uint  ju(uint i) { return d[job + i]; }
+float jf(uint i) { return uintBitsToFloat(d[job + i]); }
+vec4  jv(uint i) { return uintBitsToFloat(uvec4(d[job + i], d[job + i + 1u], d[job + i + 2u], d[job + i + 3u])); }
+uint  be(uint at) { const uint v = d[at]; return v << 24 | (v & 0xFF00u) << 8 | (v >> 8 & 0xFF00u) | v >> 24; }
+float bef(uint at) { return uintBitsToFloat(be(at)); }
+vec3  place_of(uint i)
+{
+    const uint a = ju(J_POS) + 4u * i;
+    return (jv(J_PLACE) * bef(a) + jv(J_PLACE + 4u) * bef(a + 1u) + jv(J_PLACE + 8u) * bef(a + 2u) + jv(J_PLACE + 12u) * bef(a + 3u)).xyz;
+}
+
+/* ---- curves ---- */
+struct Spot { uint k, next; float part; };
+int whole(float t) { return int(t < 0.0 ? t * 1000.0 - 0.5 : t * 1000.0 + 0.5); }
+Spot find(uint c, float age)
+{
+    Spot s = Spot(0u, 0u, 0.0);
+    const uint n = ju(c), kind = ju(c + 1u), times = ju(c + 3u);
+    if (n == 0u) return s;
+    if ((kind & 2u) != 0u && n > 1u) {
+        const int b = int(ju(c + 2u));
+        /* the remainder with the sign of the dividend, as in C; `%` of a negative number is undefined here */
+        if (b == 0 || b == -1) age = 0.0;
+        else { const int t = whole(age); const int r = abs(t) - abs(t) / abs(b) * abs(b); age = float(t < 0 ? -r : r) / 1000.0; }
+    }
+    uint k = 0u, left = n;
+    while (left > 1u) { const uint h = left >> 1; if (!(uintBitsToFloat(d[times + k + h]) > age)) k += h; left -= h; }
+    s.k = k; s.next = k + 1u < n ? k + 1u : k;
+    if ((kind & 1u) != 0u && n > 1u) {
+        const float a = uintBitsToFloat(d[times + k]), b = uintBitsToFloat(d[times + s.next]);
+        s.part = a != b ? (age - a) / (b - a) : 0.0;
+    }
+    return s;
+}
+float value(uint c, float age)
+{
+    if (ju(c) == 0u) return 0.0;
+    const Spot s = find(c, age); const uint v = ju(c + 4u);
+    const float a = uintBitsToFloat(d[v + s.k]);
+    return s.part != 0.0 ? (1.0 - s.part) * a + s.part * uintBitsToFloat(d[v + s.next]) : a;
+}
+uint number(uint c, float age)
+{
+    if (ju(c) == 0u) return 0u;
+    const Spot s = find(c, age); const uint v = ju(c + 4u);
+    const int a = int(d[v + s.k]);
+    return s.part != 0.0 ? uint(int((1.0 - s.part) * float(a) + s.part * float(int(d[v + s.next])))) : uint(a);
+}
+vec4 colour_of(uint c, float age)
+{
+    if (ju(c) == 0u) return vec4(0.0);
+    const Spot s = find(c, age); const uint v = ju(c + 4u) + 4u * s.k, w = ju(c + 4u) + 4u * s.next;
+    const vec4 a = uintBitsToFloat(uvec4(d[v], d[v + 1u], d[v + 2u], d[v + 3u]));
+    return s.part != 0.0 ? a + (uintBitsToFloat(uvec4(d[w], d[w + 1u], d[w + 2u], d[w + 3u])) - a) * s.part : a;
+}
+
+/* ---- which particle: as they lie in the ring, or the far ones first, equal ones in their order ---- */
+uint in_ring(uint n)
+{
+    const uint first = ju(J_FIRST), last = ju(J_LAST), places = ju(J_PLACES);
+    if ((ju(J_FLAGS) & 2u) != 0u && first > last) return n <= last ? n : first + (n - last - 1u);
+    const uint i = first + n;
+    return i >= places ? i - places : i;
+}
+float far(uint i) { const vec3 r = place_of(i) - jv(J_EYE).xyz; return dot(r, r); }
+
+/* ---- a vertex ---- */
+vec3 opened(uint p)      /* 11:11:10, signed, as the vertex fetch opens it */
+{
+    return vec3(float(int(p << 21) >> 21) / 1023.0, float(int(p << 10) >> 21) / 1023.0, float(int(p) >> 22) / 511.0);
+}
+void put(uint n, vec3 at, vec4 colour, vec2 uv, float size)
+{
+    uint w[11];
+    w[0] = floatBitsToUint(at.x); w[1] = floatBitsToUint(at.y); w[2] = floatBitsToUint(at.z);
+    w[3] = ju(J_PACKED); w[4] = ju(J_PACKED + 1u); w[5] = ju(J_PACKED + 2u);
+    const uvec4 c = uvec4(colour);
+    w[6] = c.x | c.y << 8 | c.z << 16 | c.w << 24;                          /* red in the first byte, as in the game's */
+    w[7] = floatBitsToUint(uv.x); w[8] = floatBitsToUint(uv.y); w[9] = ju(J_SHARE); w[10] = floatBitsToUint(size);
+    const uint base = to + n * words;
+    for (uint i = 0u; i < slots; i++) {
+        const uint a = ju(J_ATTRS + i), from = a & 255u, kind = a >> 8 & 255u, at_ = base + (a >> 16);
+        if (kind == 1u) { const uvec3 v = floatBitsToUint(opened(w[from])); o[at_] = v.x; o[at_ + 1u] = v.y; o[at_ + 2u] = v.z; }
+        else for (uint k = 0u; k < kind >> 4; k++) o[at_ + k] = w[from + k];
+    }
+}
+vec4 shade(vec4 q, float facing, float ny)
+{
+    const float share = jf(J_SHARE), s = clamp(facing * (1.0 - share) + share, 0.0, 1.0);
+    const vec3 l = jv(J_LIGHT).xyz * s + jv(J_LIGHT + 8u).xyz * (ny + 1.0) + jv(J_LIGHT + 12u).xyz;
+    return floor(clamp(vec4(q.xyz * l, q.w), 0.0, 1.0) * 255.0 + 0.5);
+}
+vec4 lit(vec4 q, vec3 n) { return shade(q, dot(n, jv(J_LIGHT + 4u).xyz), n.y); }
+vec3 unit(vec3 a) { const float l = dot(a, a); return l > 0.0 ? a * inversesqrt(l) : a; }
+
+void main()
+{
+    const uint me = gl_GlobalInvocationID.x, count = ju(J_COUNT);
+    if (me >= count) return;
+    const uint i = in_ring(me);
+    uint n = me;
+    if ((ju(J_FLAGS) & 2u) != 0u) {
+        const float mine = far(i);
+        n = 0u;
+        for (uint k = 0u; k < count; k++) { const float f = far(in_ring(k)); if (f > mine || (f == mine && k < me)) n++; }
+    }
+    const float now = jf(J_NOW), born = bef(ju(J_BIRTH) + i), age = now > born ? now - born : 0.0;
+    uint f = number(J_CURVES, age) + (ju(J_START) != 0u ? be(ju(J_START) + i) : 0u);
+    if (ju(J_FRAMES) != 0u) f %= ju(J_FRAMES);
+    const uint across = ju(J_ACROSS), row = across != 0u ? f / across : 0u;
+    const vec2 step_ = vec2(jf(J_FRAME_UV), jf(J_FRAME_UV + 1u));
+    const vec2 t0 = step_ * vec2(across != 0u ? float(f - row * across) : 0.0, float(row)), t1 = step_ + t0;
+    const vec4 colour = colour_of(J_CURVES + 5u, age) * jv(J_BASE);
+    const float sx = jf(J_SIZE) * (bef(ju(J_FX) + i) * value(J_CURVES + 10u, age));
+    const float sy = jf(J_SIZE + 1u) * (bef(ju(J_FY) + i) * value(J_CURVES + 15u, age));
+    const float angle = bef(ju(J_ANGLE) + i), size = (sx + sy) * 0.5, q = angle * angle;
+    const vec3 at = place_of(i), X = jv(J_FLAT).xyz, Y = jv(J_FLAT + 4u).xyz;
+    if ((ju(J_FLAGS) & 1u) == 0u) {
+        const float s = 0.5 * angle * (1.0 + q * (-0.166521847 + q * (0.0081999125 - q * 0.000161475924)));
+        const float k = 0.5 * (1.0 + q * (-0.495348006 + q * (0.0387825966 - q * 0.000924587948)));
+        const vec3 a = X * (sx * (-k - s)) + Y * (sy * (k - s)), b = X * (sx * (k - s)) + Y * (sy * (k + s));
+        const vec4 c = vec4(uvec4(max(colour * 255.0, vec4(0.0))) & 255u);
+        put(4u * n, at + a, c, t0, size);
+        put(4u * n + 1u, at + b, c, vec2(t1.x, t0.y), size);
+        put(4u * n + 2u, at - b, c, vec2(t0.x, t1.y), size);
+        put(4u * n + 3u, at - a, c, t1, size);
+        return;
+    }
+    const float s = angle * (1.0 + q * (-0.166666657 + q * (0.00833333284 + q * (-0.000198412687 + q * (2.75573188e-06 - q * 2.50521079e-08)))));
+    const float k = 1.0 + q * (-0.5 + q * (0.0416666642 + q * (-0.00138888881 + q * (2.48015858e-05 + q * (-2.75573171e-07 + q * 2.08767559e-09)))));
+    const vec3 turn = vec3(k, s, 1.0 - k);
+    const float xx = dot(jv(J_AXES).xyz, turn) * sx * 0.5, xy = dot(jv(J_AXES + 4u).xyz, turn) * sy * 0.5;
+    const float yx = dot(jv(J_AXES + 8u).xyz, turn) * sx * 0.5, yy = dot(jv(J_AXES + 12u).xyz, turn) * sy * 0.5;
+    const vec3 a = X * xx + Y * xy, b = X * yx + Y * yy, ba = b - a, ab = a + b, N = jv(J_N).xyz;
+    const vec3 up = N * 0.0999599993, e = unit(ba) * 0.900039971, g = unit(ab) * 0.900039971;
+    const vec4 L = jv(J_LIGHT + 4u);
+    put(5u * n, at, shade(colour, dot(N, L.xyz) + L.w, N.y), (t0 + t1) * 0.5, size);
+    put(5u * n + 1u, at + ba, lit(colour, unit(up + e)), t0, size);
+    put(5u * n + 2u, at + ab, lit(colour, unit(up + g)), vec2(t1.x, t0.y), size);
+    put(5u * n + 3u, at - ba, lit(colour, unit(up - e)), t1, size);
+    put(5u * n + 4u, at - ab, lit(colour, unit(up - g)), vec2(t0.x, t1.y), size);
+}

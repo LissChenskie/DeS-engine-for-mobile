@@ -149,6 +149,7 @@ public class LauncherActivity extends Activity {
         private final RectF playBtn = new RectF();
         private Bitmap art;
         private Opt storage;          // where the game files are; null when they are in neither of the app's folders
+        private Opt battery, background;   // switches of the system, not lines of the settings file (Background)
         private File card;
         private int asked = -1;       // the storage choice waiting for its second tap
         private volatile String moving, moveError;
@@ -240,6 +241,17 @@ public class LauncherActivity extends Activity {
                 }
                 opts.add(new Opt("Video driver", Drivers.KEY, l, v, h));
             }
+            battery = new Opt("Battery saving", "",
+                    new String[] { "On", "Off for the game" }, new String[] { "", "" },
+                    new String[] { "The phone may put the game to sleep while it is not on the screen.",
+                            "The phone leaves the game alone in the background. It does not raise the frame rate." });
+            background = new Opt("Background", "",
+                    new String[] { "Limited", "None" }, new String[] { "", "" },
+                    new String[] { "The phone stops the game's background work. Choose None, then Battery on the page that opens.",
+                            "The game's background work is not limited." });
+            opts.add(battery);
+            opts.add(background);
+            system();
             card = GameStorage.card(ctx);
             if (haveGame && (gameDir.equals(GameStorage.phone(ctx)) || gameDir.equals(card))) {
                 storage = new Opt("Game files", "",
@@ -254,7 +266,7 @@ public class LauncherActivity extends Activity {
 
             Map<String, String> ini = readIni(new File(dir, "launcher.ini"));
             for (Opt o : opts) {
-                String v = o == storage ? null : ini.get(o.key);
+                String v = o.key.isEmpty() ? null : ini.get(o.key);
                 if (v == null) continue;
                 for (int i = 0; i < o.values.length; i++) if (o.values[i].equals(v) && !o.off[i]) o.sel = i;
             }
@@ -281,16 +293,35 @@ public class LauncherActivity extends Activity {
         private void save() {
             try (FileWriter w = new FileWriter(new File(dir, "launcher.ini"))) {
                 w.write("# Written by the app's first screen. des.ini beside it overrides these lines.\n");
-                for (Opt o : opts) if (o != storage && !o.values[o.sel].isEmpty()) w.write(o.key + "=" + o.values[o.sel] + "\n");
+                for (Opt o : opts) if (!o.key.isEmpty() && !o.values[o.sel].isEmpty()) w.write(o.key + "=" + o.values[o.sel] + "\n");
             } catch (Exception e) { /* the game then starts with its defaults */ }
         }
 
         private void choose(Opt o, int i) {
             if (i < 0 || i >= o.labels.length || o.off[i]) return;
             if (o == storage) { moveGame(i); return; }
+            if (o == battery) {
+                if (i == 1 && !Background.free(getContext())) Background.askFree(LauncherActivity.this);
+                else if (i == 0 && Background.free(getContext())) Background.listOfApps(LauncherActivity.this);
+                return;
+            }
+            if (o == background) { if (i != o.sel) Background.appPage(LauncherActivity.this); return; }
             o.sel = i;
             save();
             invalidate();
+        }
+
+        /** The two switches as the system has them now. */
+        private void system() {
+            battery.sel = Background.free(getContext()) ? 1 : 0;
+            background.sel = Background.limited(getContext()) ? 0 : 1;
+        }
+
+        /** Back from the system's question or page. */
+        @Override
+        public void onWindowFocusChanged(boolean has) {
+            super.onWindowFocusChanged(has);
+            if (has) { system(); invalidate(); }
         }
 
         private void moveGame(int i) {
@@ -458,7 +489,7 @@ public class LauncherActivity extends Activity {
 
             // Right: the settings, one row each; the focused one is marked and explained underneath.
             final float rx = W * 0.44f, rw = W - rx - 1.6f * u;
-            final float rowH = Math.min(2.05f, 13.6f / opts.size()) * u, top = 1.6f * u, labelW = 6.0f * u;
+            final float rowH = Math.min(2.05f, 13.2f / opts.size()) * u, top = 1.6f * u, labelW = 6.0f * u;
             final float chipH = Math.min(1.4f * u, rowH - 0.14f * u);     // many rows: lower chips, never overlapping ones
             for (int r = 0; r < opts.size(); r++) {
                 Opt o = opts.get(r);

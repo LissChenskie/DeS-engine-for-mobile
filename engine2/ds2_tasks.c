@@ -20,6 +20,10 @@
 /* runtime: libs/spurs/cellSpurs.c */
 extern int des_spurs_queue_push(uint32_t queue, const uint32_t words[4]);
 extern void ps3_hot_unpin(void);
+/* runtime: libs/video/rsx_engine_particles.h */
+extern int des_particles_wanted(uint32_t out);
+extern uint32_t* des_particles_room(uint32_t words, uint64_t* pos);
+extern void des_particles_note(uint32_t out, uint32_t count, uint32_t lit, int job, uint64_t pos);
 
 #define HELPERS  2u
 #define CLUSTERS 640u
@@ -96,11 +100,32 @@ static int take_run(work* w, uint32_t* first, uint32_t* end)
     *first = a; *end = b;
     return 1;
 }
+/* One cluster: a job for the video chip where the draw that reads it can take one, else its vertices. */
+static uint32_t cluster(const ds2_particles* p, uint32_t n)
+{
+    static _Thread_local uint32_t t_job[16384];
+    ds2_particles_drawn d;
+    const int known = ds2_particles_what(p, n, &d);
+    if (known && des_particles_wanted(d.out)) {
+        uint64_t pos;
+        const uint32_t words = ds2_particles_job(p, n, t_job, sizeof t_job / 4u, 0, &d);
+        uint32_t* const to = words ? des_particles_room(words, &pos) : 0;
+        if (to) {                                            /* built aside: the mapped memory is slow to read back */
+            ds2_particles_job_at(t_job, (uint32_t)(pos % (1u << 20)));
+            memcpy(to, t_job, words * 4u);
+            des_particles_note(d.out, d.count, d.lit, 1, pos);
+            return d.count;
+        }
+    }
+    const uint32_t many = ds2_particles_cluster(p, n);
+    if (known && many) des_particles_note(d.out, d.count, d.lit, 0, 0);
+    return many;
+}
 static void draw(work* w, int guest)
 {
     uint32_t particles = 0, clusters = 0, runs = 0;
     for (uint32_t a, b; take_run(w, &a, &b); runs++) {
-        for (uint32_t n = a; n < b; n++) particles += ds2_particles_cluster(&w->p, n);
+        for (uint32_t n = a; n < b; n++) particles += cluster(&w->p, n);
         clusters += b - a;
         tell(w, a, b);
     }

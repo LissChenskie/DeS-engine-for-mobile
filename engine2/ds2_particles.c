@@ -324,13 +324,16 @@ uint32_t ds2_particles_weight(const ds2_particles* p, uint32_t n)
     return bef(p->mem + at + 0xD8) < 0.0f ? many : many * 2u;    /* the lit ones: a vertex more, and the light */
 }
 
-unsigned ds2_particles_cluster(const ds2_particles* p, uint32_t n)
+/* All of a cluster but its particles. 0: nothing to draw. */
+typedef struct { uint32_t places, out; int32_t first, last; int sorted; f4 eye; uint8_t* d; } ring;
+static int cluster_open(const ds2_particles* p, uint32_t n, cluster* to, ring* g)
 {
     uint8_t* const mem = p->mem;
     const uint8_t* const record = mem + p->list + 32u * n;
     const uint32_t at = be32(record);
     if (!at || !be32(record + 4)) return 0;
     cluster c;
+    memset(&c, 0, sizeof c);
     uint8_t* const d = mem + at;
     const uint32_t places = be32(d + 0xC0), out = be32(d + 0xD4);
     const int32_t first = (int32_t)be32(d + 0xB8), last = (int32_t)be32(d + 0xBC);
@@ -377,6 +380,19 @@ unsigned ds2_particles_cluster(const ds2_particles* p, uint32_t n)
         c.light[2] = (f4){ 0, 0, 0, 0 }; c.light[3] = (f4){ 0.5f, 0.5f, 0.5f, 1.0f };
         if (p->lights && l < 64u) for (unsigned i = 0; i < 4u; i++) c.light[i] = bef4(mem + p->lights + 64u * l + 16u * i);
     }
+    *to = c;
+    *g = (ring){ places, out, first, last, d[0xD0] != 0, cam[3], d };
+    return 1;
+}
+
+unsigned ds2_particles_cluster(const ds2_particles* p, uint32_t n)
+{
+    cluster c; ring g;
+    if (!cluster_open(p, n, &c, &g)) return 0;
+    uint8_t *const mem = p->mem, *const d = g.d;
+    const uint32_t places = g.places, out = g.out;
+    const int32_t first = g.first, last = g.last;
+    const f4 eye = g.eye;
     /* the order: as they lie in the ring, or far ones first */
     place order[DS2_CLUSTER_PARTICLES];
     unsigned count = 0;
@@ -385,7 +401,7 @@ unsigned ds2_particles_cluster(const ds2_particles* p, uint32_t n)
         order[count].i = (uint16_t)i;
         if (sorted) {
             const f4 q = bef4(c.pos + 16u * i);
-            const f4 r = xyz(c.place[0] * q.x + c.place[1] * q.y + c.place[2] * q.z + c.place[3] * q.w - cam[3]);
+            const f4 r = xyz(c.place[0] * q.x + c.place[1] * q.y + c.place[2] * q.z + c.place[3] * q.w - eye);
             order[count].key = sum(r * r);
         }
         count++;
@@ -407,4 +423,83 @@ unsigned ds2_particles_cluster(const ds2_particles* p, uint32_t n)
     }
     memcpy(d + 0x130, d + 0x70, 4);
     return count;
+}
+
+/* ---- for the video chip ---- */
+static inline void put4(uint32_t* o, f4 v) { memcpy(o, &v, 16); }
+uint32_t ds2_particles_job(const ds2_particles* p, uint32_t n, uint32_t* to, uint32_t room, uint32_t base, ds2_particles_drawn* what)
+{
+    cluster c; ring g;
+    if (!cluster_open(p, n, &c, &g)) return 0;
+    const uint32_t places = g.places;
+    const curve* const of[4] = { c.frame, c.colour, c.width, c.height };
+    uint32_t need = DS2_JOB_HEAD + places * (4u + 1u + 1u + 1u + 1u + (c.start ? 1u : 0u));
+    for (unsigned i = 0; i < 4u; i++) {
+        if (!of[i]->sorted) return 0;                            /* the search by halves would go another way: the processor draws it */
+        need += (uint32_t)(of[i]->n > 0 ? of[i]->n : 0) * (i == 1u ? 5u : 2u);
+    }
+    if (need > room) return 0;
+    const uint32_t count = g.first > g.last ? places - (uint32_t)g.first + (uint32_t)g.last + 1u : (uint32_t)(g.last - g.first) + 1u;
+    /* the angles: kept from call to call in the game's memory */
+    if (c.dt != 0.0f)
+        for (uint32_t i = 0; i < count; i += 4u) {
+            uint32_t at[4];
+            for (unsigned k = 0; k < 4u; k++) at[k] = ((uint32_t)g.first + (i + k < count ? i + k : count - 1u)) % places;
+            const f4 born = bef_at(c.birth, at), age = f4_pick(f4_all(c.now) > born, c.now - born, f4_all(0.0f));
+            f4 a = bef_at(c.angle, at), d;
+            if (c.turn->n > 0) {
+                spot s; curve_find(c.turn, age, &s);
+                for (unsigned k = 0; k < 4u; k++) d[k] = c.back[at[k]] ? -c.dt : c.dt;
+                a += d * curve_f(c.turn, &s);
+            }
+            for (unsigned k = 0; k < 4u && i + k < count; k++) { const uint32_t v = __builtin_bswap32(as_u4(f4_all(wrapped(a[k]))).x); memcpy(c.angle + 4u * at[k], &v, 4); }
+        }
+    memset(to, 0, DS2_JOB_HEAD * 4u);
+    to[0] = (uint32_t)g.first; to[1] = (uint32_t)g.last; to[2] = places; to[3] = count;
+    to[4] = (c.lit ? 1u : 0u) | (g.sorted ? 2u : 0u); to[5] = c.across; to[6] = c.frames;
+    const float f[6] = { c.now, c.w, c.h, c.fu, c.fv, c.share };
+    memcpy(to + 7, f, sizeof f); memcpy(to + 13, c.packed, 12);
+    put4(to + 24, c.base);
+    for (unsigned i = 0; i < 4u; i++) put4(to + 28 + 4u * i, c.place[i]);
+    put4(to + 44, c.flat[0]); put4(to + 48, c.flat[1]); put4(to + 52, g.eye); put4(to + 56, c.N);
+    if (c.lit) {
+        const f4 cx = xyz(c.flat[0]), cy = xyz(c.flat[1]), X = xyz(c.X), Y = xyz(c.Y);
+        for (unsigned i = 0; i < 4u; i++) put4(to + 60 + 4u * i, c.light[i]);
+        put4(to + 76, turned(X, c.Z, cx)); put4(to + 80, turned(X, c.Z, cy)); put4(to + 84, turned(Y, c.Z, cx)); put4(to + 88, turned(Y, c.Z, cy));
+    }
+    uint32_t o = DS2_JOB_HEAD;
+    const struct { const uint8_t* from; uint32_t words, slot; } array[6] = {
+        { c.pos, 4, 16 }, { c.birth, 1, 17 }, { c.fx, 1, 18 }, { c.fy, 1, 19 }, { c.start, 1, 20 }, { c.angle, 1, 21 } };
+    for (unsigned i = 0; i < 6u; i++) {
+        if (!array[i].from) continue;
+        memcpy(to + o, array[i].from, places * array[i].words * 4u);
+        to[array[i].slot] = base + o; o += places * array[i].words;
+    }
+    for (unsigned i = 0; i < 4u; i++) {
+        uint32_t* const h = to + 92u + 5u * i;
+        const uint32_t keys = of[i]->n > 0 ? (uint32_t)of[i]->n : 0u;
+        h[0] = keys; h[1] = of[i]->kind; h[2] = (uint32_t)of[i]->length; h[3] = base + o; h[4] = base + o + keys;
+        memcpy(to + o, of[i]->t, keys * 4u); o += keys;
+        if (i == 1u) { memcpy(to + o, of[i]->v, keys * 16u); o += keys * 4u; }
+        else for (uint32_t k = 0; k < keys; k++) to[o++] = as_u4(of[i]->v[k]).x;
+    }
+    memcpy(g.d + 0x130, g.d + 0x70, 4);
+    *what = (ds2_particles_drawn){ g.out, count, (uint32_t)c.lit };
+    return o;
+}
+void ds2_particles_job_at(uint32_t* job, uint32_t base)
+{
+    for (unsigned i = 16u; i < 22u; i++) if (job[i] || i != 20u) job[i] += base;       /* 20: the first frames, 0 when there are none */
+    for (unsigned i = 0; i < 4u; i++) { job[95u + 5u * i] += base; job[96u + 5u * i] += base; }
+}
+int ds2_particles_what(const ds2_particles* p, uint32_t n, ds2_particles_drawn* what)
+{
+    const uint8_t* const record = p->mem + p->list + 32u * n;
+    const uint32_t at = be32(record);
+    if (!at || !be32(record + 4)) return 0;
+    const uint8_t* const d = p->mem + at;
+    const uint32_t first = be32(d + 0xB8), last = be32(d + 0xBC), places = be32(d + 0xC0);
+    if (first >= places || last >= places || places > DS2_CLUSTER_PARTICLES || !be32(d + 0xD4)) return 0;
+    *what = (ds2_particles_drawn){ be32(d + 0xD4), first > last ? places - first + last + 1u : last - first + 1u, !(bef(d + 0xD8) < 0.0f) };
+    return 1;
 }
