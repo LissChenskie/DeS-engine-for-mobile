@@ -12,9 +12,14 @@
  * Kinds: 1 whole poses, 2 differences, 3 wavelets. For 2 and 3 the pieces are the animation's head, its constant part, the
  * block of the frame and, when the next frame is in another block, that one. Every number that moves is a channel, packed
  * block by block. The SPU unpacked a channel's whole block to use one or two numbers of it. A wavelet can be asked for
- * one place: on every level only its neighbours count, so 20-30 numbers of the block are read. */
+ * one place: on every level only its neighbours count, so 20-30 numbers of the block are read. Which ones is the same for all
+ * channels of a block: a plan is made once, each channel's numbers are fetched in one pass over its bits, and four channels
+ * at a time are put together. What comes out for a frame of a block is kept: the next pictures lie between the same two
+ * frames, and characters of a kind play the same animation. */
 #include "ds2_animation.h"
 #include <math.h>
+#include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef float v4 __attribute__((ext_vector_type(4)));
@@ -58,68 +63,103 @@ static inline unsigned ones(const uint8_t* p, unsigned n)               /* set b
     if (n) { v = 0; memcpy(&v, p, (n + 7u) >> 3); c += (unsigned)__builtin_popcountll(v & (((uint64_t)1 << n) - 1u)); }
     return c;
 }
-typedef struct { const uint8_t *raw, *mask, *codes; unsigned kept, bits; float step, base, rest; } packed;
-
-static inline float number(const packed* c, unsigned k)
+/* ---- wavelets: the numbers of a block that places a .. a+n-1 (n <= 2) depend on ---- */
+#define PLAN 80u
+typedef struct {
+    unsigned size, a, n, steps, first, last, count;
+    struct { unsigned half, first, last, from; int before; } step[12];     /* fine to coarse; from: its numbers in index[] */
+    uint16_t index[PLAN];                                                  /* rising */
+} plan;
+static void plan_make(plan* p, unsigned size, unsigned a, unsigned n)
 {
-    if (k < c->kept) return le(c->raw + 4u * k);
-    k -= c->kept;
-    if (c->mask[k >> 3] >> (k & 7u) & 1u) return c->rest;
-    return ((float)bits_at(c->codes, (k - ones(c->mask, k)) * c->bits, c->bits) + 0.5f) * c->step + c->base;
-}
-/* The numbers a .. a+n-1 (n <= 2) of a block whose wavelet is c. */
-static void wavelet(const packed* c, unsigned size, unsigned a, unsigned n, float out[2])
-{
-    static const v4 low[8] = { { 1, 1, 1, 1 }, { -0.5f, -0.25f, 0, 0.25f }, { -0.5f, 0.0625f, 0.625f, 0.1875f }, { 0, -0.0625f, -0.125f, -0.1875f },
-                               { -0.5f, 0.625f, -0.25f, -0.125f }, { 0, -0.125f, -0.25f, 0.75f }, { 0, 0, 0, -0.125f }, { 0, 0, 0, 0 } };
-    static const v4 high[8] = { { 1, 1, 1, 1 }, { 0.5f, 0.5f, 0.5f, 0.5f }, { -0.25f, -0.25f, -0.25f, -0.25f }, { -0.25f, 0.25f, 0.75f, 0.75f },
-                                { 0, 0, 0, 0 }, { -0.25f, -0.125f, 0, 0 }, { -0.25f, 0.75f, -0.25f, -0.25f }, { 0, -0.125f, -0.25f, 0.75f } };
-    struct { unsigned half, first, last; } step[12];
-    unsigned steps = 0, first = a, last = a + n - 1u;
-    for (unsigned m = size >> 1; m >= 8u; m >>= 1, steps++) {
-        step[steps].half = m; step[steps].first = first; step[steps].last = last;
+    p->size = size; p->a = a; p->n = n; p->steps = 0;
+    unsigned first = a, last = a + n - 1u;
+    for (unsigned m = size >> 1; m >= 8u; m >>= 1, p->steps++) {
+        p->step[p->steps].half = m; p->step[p->steps].first = first; p->step[p->steps].last = last;
         first >>= 1; last = (last + 1u) >> 1; if (last > m - 1u) last = m - 1u;
     }
-    float v[8], w[8];
-    {   /* the eight coarsest numbers */
-        v4 l = { 0, 0, 0, 0 }, h = l;
-        for (unsigned i = 0; i < 8u; i++) { const float k = number(c, i); l += low[i] * k; h += high[i] * k; }
-        float all[8]; memcpy(all, &l, 16); memcpy(all + 4, &h, 16);
-        for (unsigned i = first; i <= last; i++) v[i - first] = all[i];
+    p->first = first; p->last = last; p->count = 8u;
+    for (unsigned i = 0; i < 8u; i++) p->index[i] = (uint16_t)i;
+    for (unsigned k = p->steps; k--;) {
+        const unsigned m = p->step[k].half;
+        p->step[k].from = p->count; p->step[k].before = first != 0u;
+        if (first) p->index[p->count++] = (uint16_t)(m + first - 1u);
+        for (unsigned i = first; i <= last; i++) p->index[p->count++] = (uint16_t)(m + i);
+        first = p->step[k].first; last = p->step[k].last;
     }
-    while (steps--) {
-        const unsigned m = step[steps].half, f = step[steps].first, e = step[steps].last;
-        float d[8];                                                     /* d[i] is the detail first - 1 + i */
-        d[0] = first ? number(c, m + first - 1u) : 0.0f;
-        for (unsigned i = first; i <= last; i++) d[i - first + 1u] = number(c, m + i);
-        for (unsigned i = first; i <= last; i++) v[i - first] -= i ? 0.25f * (d[i - first] + d[i - first + 1u]) : 0.5f * d[1];
+}
+/* Four channels at once: num[i][c] is number index[i] of channel c. */
+static void plan_run(const plan* p, const v4* num, v4 out[2])
+{
+    /* place j of the eight coarsest is the sum of coarse[j][i] * number i */
+    static const float coarse[8][8] = {
+        { 1, -0.5f, -0.5f, 0, -0.5f, 0, 0, 0 },               { 1, -0.25f, 0.0625f, -0.0625f, 0.625f, -0.125f, 0, 0 },
+        { 1, 0, 0.625f, -0.125f, -0.25f, -0.25f, 0, 0 },      { 1, 0.25f, 0.1875f, -0.1875f, -0.125f, 0.75f, -0.125f, 0 },
+        { 1, 0.5f, -0.25f, -0.25f, 0, -0.25f, -0.25f, 0 },    { 1, 0.5f, -0.25f, 0.25f, 0, -0.125f, 0.75f, -0.125f },
+        { 1, 0.5f, -0.25f, 0.75f, 0, 0, -0.25f, -0.25f },     { 1, 0.5f, -0.25f, 0.75f, 0, 0, -0.25f, 0.75f } };
+    v4 v[8], w[8];
+    unsigned first = p->first, last = p->last;
+    for (unsigned j = first; j <= last; j++) {
+        v4 l = num[0];
+        for (unsigned i = 1; i < 8u; i++) l += num[i] * coarse[j][i];
+        v[j - first] = l;
+    }
+    for (unsigned s = p->steps; s--;) {
+        const unsigned m = p->step[s].half, f = p->step[s].first, e = p->step[s].last;
+        const v4* const d = num + p->step[s].from + (p->step[s].before ? 1u : 0u);      /* d[i - first]: the detail at i */
+        for (unsigned i = first; i <= last; i++)
+            v[i - first] -= i ? (d[(int)(i - first) - 1] + d[i - first]) * 0.25f : d[0] * 0.5f;
         for (unsigned x = f; x <= e; x++) {
             const unsigned i = x >> 1, k = i - first;
-            w[x - f] = !(x & 1u) ? v[k] : i < m - 1u ? d[k + 1u] + 0.5f * (v[k] + v[k + 1u]) : d[k + 1u] + v[k];
+            w[x - f] = !(x & 1u) ? v[k] : i < m - 1u ? d[k] + (v[k] + v[k + 1u]) * 0.5f : d[k] + v[k];
         }
         memcpy(v, w, sizeof v);
         first = f; last = e;
     }
-    out[0] = v[0]; out[1] = v[1];
+    out[0] = v[0]; out[1] = p->n > 1u ? v[1] : v[0];
 }
 /* Channels 0 .. n-1 of one block at the places a, a+1 (`two`), each wavelet-packed: numbers kept whole, a bit for every other
  * one, set where it is about zero, then those that are not, in the channel's own number of bits. */
 static int wavelets(const format* f, const uint8_t* data, unsigned n, unsigned a, int two, float (*out)[2])
 {
     if (f->size < 8u || (f->size & (f->size - 1u)) || f->kept > f->size) return 0;
+    static _Thread_local plan p;
+    if (p.size != f->size || p.a != a || p.n != (two ? 2u : 1u)) {
+        p.size = 0;
+        if (f->size > 4096u || a + (two ? 1u : 0u) >= f->size) return 0;
+        plan_make(&p, f->size, a, two ? 2u : 1u);
+    }
+    v4 num[PLAN], got[2];
+    const v4 zero = { 0, 0, 0, 0 };
+    if (n & 3u) for (unsigned i = 0; i < p.count; i++) num[i] = zero;
     for (unsigned i = 0; i < n; i++) {
-        const unsigned b = f->bits[i];
+        const unsigned b = f->bits[i], lane = i & 3u;
         if (!b || b > 16u) return 0;
-        const float scale = rdf(f->scale + 4u * i), base = rdf(f->offset + 4u * i);
+        const float scale = rdf(f->scale + 4u * i), base = rdf(f->offset + 4u * i), step = scale / (float)(1u << b);
         const unsigned count = (((f->size - f->kept) * b + 7u) >> 3 << 3) / b;
-        packed c = { data, data + 4u * f->kept, 0, f->kept, b, scale / (float)(1u << b), base, 0.0f };
-        c.codes = c.mask + ((count + 7u) >> 3);
+        const uint8_t *const mask = data + 4u * f->kept, *const codes = mask + ((count + 7u) >> 3);
         const float z = (float)(1u << b) * -base / scale;               /* the code of zero */
-        uint32_t zero = z > 0.0f ? z < 65536.0f ? (uint32_t)z : 65535u : 0u;
-        if (zero == 1u << b) zero--;
-        c.rest = ((float)zero + 0.5f) * c.step + base;
-        wavelet(&c, f->size, a, two ? 2u : 1u, out[i]);
-        data += (count + 32u * f->kept + (count - ones(c.mask, count)) * b + 7u) >> 3;
+        uint32_t none = z > 0.0f ? z < 65536.0f ? (uint32_t)z : 65535u : 0u;
+        if (none == 1u << b) none--;
+        const float rest = ((float)none + 0.5f) * step + base;
+        unsigned k = 0, word = 0, set = 0;                              /* set: bits set in the words before `word` */
+        for (; k < p.count && p.index[k] < f->kept; k++) num[k][lane] = le(data + 4u * p.index[k]);
+        uint64_t bits;
+        memcpy(&bits, mask, 8);
+        for (; k < p.count; k++) {
+            const unsigned at = p.index[k] - f->kept, w = at >> 6;
+            while (word < w) { set += (unsigned)__builtin_popcountll(bits); word++; memcpy(&bits, mask + 8u * word, 8); }
+            if (bits >> (at & 63u) & 1u) { num[k][lane] = rest; continue; }
+            const unsigned code = at - set - (unsigned)__builtin_popcountll(bits & (((uint64_t)1 << (at & 63u)) - 1u));
+            num[k][lane] = ((float)bits_at(codes, code * b, b) + 0.5f) * step + base;
+        }
+        const unsigned done = 64u * word;
+        set += ones(mask + 8u * word, count > done ? count - done : 0u);
+        data += (count + 32u * f->kept + (count - set) * b + 7u) >> 3;
+        if (lane == 3u || i + 1u == n) {
+            plan_run(&p, num, got);
+            for (unsigned c = 0; c <= lane; c++) { out[i - lane + c][0] = got[0][c]; out[i - lane + c][1] = got[1][c]; }
+        }
     }
     return 1;
 }
@@ -138,6 +178,59 @@ static int differences(const format* f, const uint8_t* data, unsigned n, unsigne
         }
         out[i][1] = sum;
         data += 4u * f->kept + (((here - f->kept) * b + 7u) >> 3);
+    }
+    return 1;
+}
+
+/* ---- frames already unpacked ----
+ * Shared by the threads that run jobs. An entry belongs to a block's address and place in it; a number made of the block's head,
+ * of its middle and of the channels' format says whether the memory still holds the same animation. */
+#define FRAMES   128u
+#define FRAME_CH 384u
+typedef struct {
+    _Atomic int busy;                /* taken by whoever finds it 0; nobody waits */
+    const uint8_t* data; uint64_t mark; uint32_t at, n, kind; int two;
+    float v[FRAME_CH][2];
+} frame;
+static frame s_frame[FRAMES];
+static _Atomic uint32_t s_kept_hits, s_kept_misses;
+static int keeps(void)
+{
+    static _Atomic int on = -1;
+    int v = atomic_load_explicit(&on, memory_order_relaxed);
+    if (v < 0) { const char* const e = getenv("DES_ANIM_KEEP"); v = !(e && e[0] == '0'); atomic_store(&on, v); }
+    return v;
+}
+static uint64_t stir(uint64_t h, const uint8_t* p, unsigned n)
+{
+    uint64_t v;
+    for (; n >= 8u; n -= 8u, p += 8) { memcpy(&v, p, 8); h = (h ^ v) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+    return h;
+}
+void ds2_animation_kept(uint32_t out[2]) { out[0] = atomic_load(&s_kept_hits); out[1] = atomic_load(&s_kept_misses); }
+
+static int unpack(const format* f, const uint8_t* data, unsigned kind, unsigned n, unsigned here, unsigned at, int two, float (*out)[2])
+{
+    if (!n) return 1;
+    if (!keeps() || n > FRAME_CH || n < 8u) return kind == 3u ? wavelets(f, data, n, at, two, out) : differences(f, data, n, here, at, two, out);
+    uint64_t mark = stir((uint64_t)f->size << 32 | f->kept << 16 | here, data, 64);
+    mark = stir(mark, f->bits, n & ~7u);
+    mark = stir(mark, f->offset, 4u * n & ~7u);
+    mark = stir(mark, f->scale, 4u * n & ~7u);
+    const uint64_t where = ((uint64_t)(uintptr_t)data >> 2) * 0x9E3779B97F4A7C15ull + at * 0x632BE5ABull;
+    frame* const k = &s_frame[(where >> 40) % FRAMES];
+    if (!atomic_exchange_explicit(&k->busy, 1, memory_order_acquire)) {
+        const int same = k->data == data && k->mark == mark && k->at == at && k->n == n && k->kind == kind && k->two >= two;
+        if (same) memcpy(out, k->v, n * sizeof *out);
+        atomic_store_explicit(&k->busy, 0, memory_order_release);
+        if (same) { atomic_fetch_add_explicit(&s_kept_hits, 1u, memory_order_relaxed); return 1; }
+    }
+    if (!(kind == 3u ? wavelets(f, data, n, at, two, out) : differences(f, data, n, here, at, two, out))) return 0;
+    atomic_fetch_add_explicit(&s_kept_misses, 1u, memory_order_relaxed);
+    if (!atomic_exchange_explicit(&k->busy, 1, memory_order_acquire)) {
+        k->data = data; k->mark = mark; k->at = at; k->n = n; k->kind = kind; k->two = two;
+        memcpy(k->v, out, n * sizeof *out);
+        atomic_store_explicit(&k->busy, 0, memory_order_release);
     }
     return 1;
 }
@@ -186,17 +279,18 @@ static int take_packed(const sample* s, bone* pose, float* floats)
     const unsigned at = s->frame % f.size, block = s->frame - at;
     const int inside = s->count == 3u;                                  /* the next frame is in the same block */
     if (inside && at + 1u >= f.size) return 0;
-    if (waves) {
-        if (!wavelets(&f, piece(s, 2), moving, at, inside, now)) return 0;
-        if (!inside && !wavelets(&f, piece(s, 3), moving, 0, 0, next)) return 0;
-    } else {
-        const unsigned here = block + f.size > all ? all - block : f.size, b2 = (s->frame + 1u) / f.size * f.size;
-        if (!differences(&f, piece(s, 2), moving, here, at, inside, now)) return 0;
-        if (!inside && !differences(&f, piece(s, 3), moving, b2 + f.size > all ? all - b2 : f.size, 0, 0, next)) return 0;
+    const unsigned here = waves ? f.size : block + f.size > all ? all - block : f.size;
+    if (!unpack(&f, piece(s, 2), s->kind, moving, here, at, inside, now)) return 0;
+    if (!inside) {
+        const unsigned b2 = (s->frame + 1u) / f.size * f.size;
+        if (!unpack(&f, piece(s, 3), s->kind, moving, waves ? f.size : b2 + f.size > all ? all - b2 : f.size, 0, 0, next)) return 0;
     }
-    const float(*c)[2] = (const float(*)[2])now, (*d)[2] = (const float(*)[2])next;
     const float u = s->part, r = 1.0f - u;
-#define MOVING() (inside ? (c++, c[-1][0] * r + c[-1][1] * u) : (c++, d++, c[-1][0] * r + d[-1][0] * u))
+    static _Thread_local float value[CHANNELS];
+    if (inside) for (unsigned i = 0; i < moving; i++) value[i] = now[i][0] * r + now[i][1] * u;
+    else        for (unsigned i = 0; i < moving; i++) value[i] = now[i][0] * r + next[i][0] * u;
+    const float* v = value;
+#define MOVING() (*v++)
 #define STILL()  (still += 4, rdf(still - 4))
 #define EITHER(bit) (m & (bit) ? MOVING() : STILL())
     for (unsigned i = 0; i < s->tracks; i++) {

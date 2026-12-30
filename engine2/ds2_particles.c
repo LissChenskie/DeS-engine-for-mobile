@@ -11,191 +11,276 @@
  *   0x108 colour curve   0x10C, 0x110 width curve and a factor each   0x118, 0x11C the same for the height
  *   0x124 turning speed curve, 0x130 time of the last call, 0x138 angle of each (kept), 0x13C byte each: turns the other way
  * A curve: { kind (0xE4 counts instead), times, values, number of keys }.
- * A vertex, 44 bytes: position, normal, up, right (packed 11:11:10), colour, u, v, light share, half size. */
+ * A vertex, 44 bytes: position, normal, up, right (packed 11:11:10), colour, u, v, light share, half size.
+ *
+ * Drawn four particles at a time: every quantity is a vector of four, and the vertices are written as rows of four words.
+ * A curve is read out of guest memory once a task (clusters of one effect share theirs), its keys are found by halving, and
+ * curves with the same times share the place found. */
 #include "ds2_particles.h"
-#include <math.h>
-#include <string.h>
+#include "ds2_simd.h"
+#include <stdio.h>
 
-typedef float v4 __attribute__((ext_vector_type(4)));
 #define PI  0x1.921fb4p+1f
 #define TAU 0x1.921fb4p+2f
 
-static inline uint32_t rd(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
-static inline float rdf(const uint8_t* p) { const uint32_t v = rd(p); float f; memcpy(&f, &v, 4); return f; }
-static inline void wr(uint8_t* p, uint32_t v) { v = __builtin_bswap32(v); memcpy(p, &v, 4); }
-static inline void wrf(uint8_t* p, float f) { uint32_t v; memcpy(&v, &f, 4); wr(p, v); }
-static inline v4 rdv(const uint8_t* p) { return (v4){ rdf(p), rdf(p + 4), rdf(p + 8), rdf(p + 12) }; }
-static inline float sum(v4 a) { return a.x + a.y + a.z + a.w; }
-static inline float sat(float x) { return x > 0.0f ? x < 1.0f ? x : 1.0f : 0.0f; }
-static inline v4 xyz(v4 a) { a.w = 0.0f; return a; }
-/* to an integer as the SPU does: towards 0, kept in range */
-static inline int32_t toi(float x) { return x >= 2147483648.0f ? INT32_MAX : x <= -2147483648.0f ? INT32_MIN : x != x ? 0 : (int32_t)x; }
-static inline uint32_t tou(float x) { return x >= 4294967296.0f ? UINT32_MAX : x > 0.0f ? (uint32_t)x : 0u; }
+static inline float sum(f4 a) { return a.x + a.y + a.z + a.w; }
+static inline f4 xyz(f4 a) { a.w = 0.0f; return a; }
 
-typedef struct { const uint8_t *times, *values; int32_t n; unsigned kind; float length; } curve;   /* kind: 1 between keys, 2 repeats */
+/* ---- curves ---- */
+#define KEYS   128
+#define CURVES 32u
+typedef struct {
+    uint32_t at; unsigned kind; int wide; uint32_t task;         /* what this is; task 0: nothing */
+    int32_t n; int sorted;
+    int32_t length;                                              /* of a repeating one, in thousandths */
+    uint32_t times;                                              /* address: the same for curves that share their keys */
+    float t[KEYS];
+    f4 v[KEYS];                                                  /* a colour, or the number in x (an integer: its bits) */
+} curve;
+typedef struct { uint32_t k[4]; f4 part; int between; } spot;   /* the keys in force and how far to the next */
+static _Atomic uint32_t s_task_number;
+static _Thread_local curve t_curves[CURVES + 5u];                /* the last five: for a cluster whose curves fall on one place */
 
-static curve curve_open(const uint8_t* mem, uint32_t at, unsigned kind)
+static const curve* curve_open(const uint8_t* mem, uint32_t task, uint32_t at, unsigned kind, int wide, unsigned which)
 {
-    curve c = { 0, 0, 0, kind & 3u, 0.0f };
+    kind &= 3u;
+    curve* c = &t_curves[(at >> 4 ^ at >> 9 ^ kind) % CURVES];
+    if (c->task == task && c->at == at && c->kind == kind && c->wide == wide) return c;
+    if (c->task == task) c = &t_curves[CURVES + which];          /* taken by another of this task, perhaps of this cluster */
+    c->task = task; c->at = at; c->kind = kind; c->wide = wide; c->n = 0; c->times = 0; c->length = 0; c->sorted = 1;
     if (!at) return c;
     const uint8_t* const h = mem + at;
-    c.times = mem + rd(h + 4); c.values = mem + rd(h + 8); c.n = (int32_t)rd(h + 12);
-    if (c.n > 1) c.length = rdf(c.times + 4 * (c.n - 1));
+    const int32_t n = (int32_t)be32(h + 12);
+    if (n < 1) return c;
+    if (n > KEYS) return 0;
+    c->times = be32(h + 4); c->n = n;
+    const uint8_t *const times = mem + c->times, *const values = mem + be32(h + 8);
+    for (int32_t i = 0; i < n; i++) {
+        c->t[i] = bef(times + 4 * i);
+        c->v[i] = wide ? bef4(values + 16 * i) : f4_all(bef(values + 4 * i));
+        if (i && !(c->t[i] >= c->t[i - 1])) c->sorted = 0;
+    }
+    if (n > 1) { const float l = c->t[n - 1]; c->length = to_i(l < 0.0f ? l * 1000.0f - 0.5f : l * 1000.0f + 0.5f); }
     return c;
 }
-/* The key in force at time t and how far it is to the next one (0: take the key alone). */
-static inline int32_t curve_key(const curve* c, float t, float* part)
+/* The last key not after t. */
+static inline uint32_t key_before(const curve* c, float t)
 {
-    *part = 0.0f;
-    if ((c->kind & 2u) && c->n > 1) {
-        const int32_t a = toi(t < 0.0f ? t * 1000.0f - 0.5f : t * 1000.0f + 0.5f);
-        const int32_t b = toi(c->length < 0.0f ? c->length * 1000.0f - 0.5f : c->length * 1000.0f + 0.5f);
-        if (b && b != -1) t = (float)(a % b) / 1000.0f; else t = 0.0f;
-    }
-    int32_t k = c->n - 1;
-    while (k > 0 && rdf(c->times + 4 * k) > t) k--;
-    if (k < 0) k = 0;
-    if ((c->kind & 1u) && k + 1 < c->n) {
-        const float a = rdf(c->times + 4 * k), b = rdf(c->times + 4 * k + 4);
-        if (b != a) *part = (t - a) / (b - a);
-    }
+    uint32_t k = 0, n = (uint32_t)c->n;
+    if (!c->sorted) { for (k = n - 1u; k && c->t[k] > t; k--) { } return k; }
+    while (n > 1u) { const uint32_t half = n >> 1; k += c->t[k + half] > t ? 0u : half; n -= half; }
     return k;
 }
-static inline float curve_f(const curve* c, float t)
+static inline void curve_find(const curve* c, f4 age, spot* s)
 {
-    if (c->n < 1) return 0.0f;
-    float p; const int32_t k = curve_key(c, t, &p);
-    const float a = rdf(c->values + 4 * k);
-    return p != 0.0f ? (1.0f - p) * a + p * rdf(c->values + 4 * k + 4) : a;
+    if ((c->kind & 2u) && c->n > 1) {
+        const int32_t b = c->length;
+        for (unsigned i = 0; i < 4u; i++) {
+            const float t = age[i];
+            age[i] = b && b != -1 ? (float)(to_i(t < 0.0f ? t * 1000.0f - 0.5f : t * 1000.0f + 0.5f) % b) / 1000.0f : 0.0f;
+        }
+    }
+    s->k[0] = key_before(c, age.x);
+    if (age.x == age.y && age.x == age.z && age.x == age.w) s->k[1] = s->k[2] = s->k[3] = s->k[0];   /* born together */
+    else { s->k[1] = key_before(c, age.y); s->k[2] = key_before(c, age.z); s->k[3] = key_before(c, age.w); }
+    s->between = 0;
+    s->part = f4_all(0.0f);
+    if (!(c->kind & 1u) || c->n < 2) return;
+    f4 a, b;
+    for (unsigned i = 0; i < 4u; i++) { const uint32_t k = s->k[i]; a[i] = c->t[k]; b[i] = k + 1u < (uint32_t)c->n ? c->t[k + 1u] : a[i]; }
+    const i4 apart = b != a;
+    s->part = f4_pick(apart, (age - a) / f4_pick(apart, b - a, f4_all(1.0f)), f4_all(0.0f));
+    s->between = i4_any(s->part != f4_all(0.0f));
 }
-static inline v4 curve_v(const curve* c, float t)
+static inline uint32_t next_key(const curve* c, uint32_t k) { return k + 1u < (uint32_t)c->n ? k + 1u : k; }
+static inline f4 curve_f(const curve* c, const spot* s)
 {
-    if (c->n < 1) return (v4){ 0, 0, 0, 0 };
-    float p; const int32_t k = curve_key(c, t, &p);
-    const v4 a = rdv(c->values + 16 * k);
-    return p != 0.0f ? a + (rdv(c->values + 16 * k + 16) - a) * p : a;
+    if (c->n < 1) return f4_all(0.0f);
+    const f4 a = { c->v[s->k[0]].x, c->v[s->k[1]].x, c->v[s->k[2]].x, c->v[s->k[3]].x };
+    if (!s->between) return a;
+    const f4 b = { c->v[next_key(c, s->k[0])].x, c->v[next_key(c, s->k[1])].x, c->v[next_key(c, s->k[2])].x, c->v[next_key(c, s->k[3])].x };
+    return f4_pick(s->part != f4_all(0.0f), (f4_all(1.0f) - s->part) * a + s->part * b, a);
 }
-static inline uint32_t curve_i(const curve* c, float t)
+static inline void curve_v(const curve* c, const spot* s, f4 out[4])      /* out: red of four, green of four .. */
+{
+    for (unsigned i = 0; i < 4u; i++) {
+        if (c->n < 1) { out[i] = f4_all(0.0f); continue; }
+        const f4 a = c->v[s->k[i]];
+        out[i] = s->part[i] != 0.0f ? a + (c->v[next_key(c, s->k[i])] - a) * s->part[i] : a;
+    }
+    f4_turn(&out[0], &out[1], &out[2], &out[3]);
+}
+static inline uint32_t curve_i(const curve* c, const spot* s, unsigned i)
 {
     if (c->n < 1) return 0;
-    float p; const int32_t k = curve_key(c, t, &p);
-    const uint32_t a = rd(c->values + 4 * k);
-    return p != 0.0f ? (uint32_t)toi((1.0f - p) * (float)(int32_t)a + p * (float)(int32_t)rd(c->values + 4 * k + 4)) : a;
+    const float p = s->part[i];
+    const int32_t a = (int32_t)as_u4(c->v[s->k[i]]).x;
+    return p != 0.0f ? (uint32_t)to_i((1.0f - p) * (float)a + p * (float)(int32_t)as_u4(c->v[next_key(c, s->k[i])]).x) : (uint32_t)a;
 }
 
-static inline uint32_t pack(v4 a)
+/* ---- a cluster ---- */
+static inline uint32_t pack(f4 a)
 {
-    return (uint32_t)toi(a.x * 1023.0f) + ((uint32_t)toi(a.y * 1023.0f) << 11) + ((uint32_t)toi(a.z * 511.0f) << 22);
+    return (uint32_t)to_i(a.x * 1023.0f) + ((uint32_t)to_i(a.y * 1023.0f) << 11) + ((uint32_t)to_i(a.z * 511.0f) << 22);
 }
-static inline v4 unit(v4 a)
+static inline f4 unit(f4 a)
 {
     const float l = sum(a * a);
     return l > 0.0f && l < INFINITY ? a * (1.0f / sqrtf(l)) : a;
 }
-static inline void sincos_of(float a, float* s, float* c)     /* |a| <= pi */
+static inline void sincos_of(f4 a, f4* s, f4* c)     /* |a| <= pi */
 {
-    const float q = a * a;
+    const f4 q = a * a;
     *s = a * (1.0f + q * (-0.166666657f + q * (0.00833333284f + q * (-0.000198412687f + q * (2.75573188e-06f - q * 2.50521079e-08f)))));
     *c = 1.0f + q * (-0.5f + q * (0.0416666642f + q * (-0.00138888881f + q * (2.48015858e-05f + q * (-2.75573171e-07f + q * 2.08767559e-09f)))));
 }
-static inline void sincos_flat(float a, float* s, float* c)   /* the flat ones are turned by a rougher curve, kept as it is */
+static inline void sincos_flat(f4 a, f4* s, f4* c)   /* the flat ones are turned by a rougher curve, kept as it is */
 {
-    const float q = a * a;
+    const f4 q = a * a;
     *s = a * (1.0f + q * (-0.166521847f + q * (0.0081999125f - q * 0.000161475924f)));
     *c = 1.0f + q * (-0.495348006f + q * (0.0387825966f - q * 0.000924587948f));
 }
-
 typedef struct {
-    const ds2_particles* p;
-    uint8_t *mem, *d, *angle;
+    uint8_t* angle;
     const uint8_t *pos, *birth, *fx, *fy, *start, *back;
-    curve frame, colour, width, height, turn;
-    v4 world[4], place[4], X, Y, Z, N, base, light[4], flat[2];
+    const curve *frame, *colour, *width, *height, *turn;
+    f4 world[4], place[4], X, Y, Z, N, base, light[4], flat[2];
     float now, dt, w, h, fu, fv, share;
     uint32_t across, frames, packed[3];
     int lit;
+    /* the lit ones: what does not depend on the particle */
+    f4 xx, xy, yx, yy;
 } cluster;
 
-typedef struct { float sx, sy, a, u0, v0, u1, v1; v4 colour, at; } particle;
+typedef struct { f4 sx, sy, a, u0, v0, u1, v1, colour[4]; f4x3 at; } four;
 
-static inline void particle_of(cluster* c, uint32_t i, particle* o)
+static inline float wrapped(float a)
 {
-    const float born = rdf(c->birth + 4u * i), age = c->now > born ? c->now - born : 0.0f;
-    uint32_t f = curve_i(&c->frame, age) + (c->start ? rd(c->start + 4u * i) : 0u);
-    if (c->frames) f %= c->frames;
-    const uint32_t row = c->across ? f / c->across : 0u, column = c->across ? f % c->across : 0u;
-    o->u0 = c->fu * (float)column; o->v0 = c->fv * (float)row;
-    o->u1 = c->fu + o->u0; o->v1 = c->fv + o->v0;
-    o->sx = c->w * (rdf(c->fx + 4u * i) * curve_f(&c->width, age));
-    o->sy = c->h * (rdf(c->fy + 4u * i) * curve_f(&c->height, age));
-    o->colour = curve_v(&c->colour, age) * c->base;
-    float a = rdf(c->angle + 4u * i);
-    if (c->dt != 0.0f) a += (c->back[i] ? -c->dt : c->dt) * curve_f(&c->turn, age);
     if (!(a > -1e6f && a < 1e6f)) a = 0.0f;                          /* the loops below would not end */
     while (a < -PI) a += TAU;
     while (a > PI) a -= TAU;
-    if (a == PI) a -= TAU;
-    wrf(c->angle + 4u * i, a);
+    return a == PI ? a - TAU : a;
+}
+static inline void four_of(const cluster* c, const uint32_t i[4], unsigned many, four* o)
+{
+    const f4 zero = f4_all(0.0f), born = bef_at(c->birth, i);
+    const f4 age = f4_pick(f4_all(c->now) > born, c->now - born, zero);
+    /* curves over the same keys share the place found */
+    const curve* const of[5] = { c->frame, c->colour, c->width, c->height, c->turn };
+    spot found[5]; const spot* at[5];
+    for (unsigned k = 0; k < 5u; k++) {
+        at[k] = &found[k];
+        if (of[k]->n < 1 || (k == 4u && c->dt == 0.0f)) continue;
+        unsigned j = 0;
+        while (j < k && !(of[j]->n == of[k]->n && of[j]->times == of[k]->times && of[j]->kind == of[k]->kind)) j++;
+        if (j < k) at[k] = at[j]; else curve_find(of[k], age, &found[k]);
+    }
+    f4 row, column;
+    for (unsigned k = 0; k < 4u; k++) {
+        uint32_t f = curve_i(c->frame, at[0], k) + (c->start ? be32(c->start + 4u * i[k]) : 0u);
+        if (c->frames) f %= c->frames;
+        const uint32_t r = c->across ? f / c->across : 0u;
+        row[k] = (float)r; column[k] = (float)(f - r * c->across);
+        if (!c->across) column[k] = 0.0f;
+    }
+    o->u0 = c->fu * column; o->v0 = c->fv * row;
+    o->u1 = c->fu + o->u0; o->v1 = c->fv + o->v0;
+    curve_v(c->colour, at[1], o->colour);
+    for (unsigned k = 0; k < 4u; k++) o->colour[k] *= c->base[k];
+    o->sx = c->w * (bef_at(c->fx, i) * curve_f(c->width, at[2]));
+    o->sy = c->h * (bef_at(c->fy, i) * curve_f(c->height, at[3]));
+    f4 a = bef_at(c->angle, i);
+    if (c->dt != 0.0f) {
+        f4 d;
+        for (unsigned k = 0; k < 4u; k++) d[k] = c->back[i[k]] ? -c->dt : c->dt;
+        a += d * curve_f(c->turn, at[4]);
+    }
+    if (i4_any(~((a > f4_all(-PI)) & (a < f4_all(PI))))) for (unsigned k = 0; k < 4u; k++) a[k] = wrapped(a[k]);
     o->a = a;
-    const v4 q = rdv(c->pos + 16u * i);
-    o->at = c->place[0] * q.x + c->place[1] * q.y + c->place[2] * q.z + c->place[3] * q.w;
+    const u4 kept = u4_swap(as_u4(a));
+    for (unsigned k = 0; k < many; k++) { const uint32_t v = kept[k]; memcpy(c->angle + 4u * i[k], &v, 4); }
+    f4 x = bef4(c->pos + 16u * i[0]), y = bef4(c->pos + 16u * i[1]), z = bef4(c->pos + 16u * i[2]), w = bef4(c->pos + 16u * i[3]);
+    f4_turn(&x, &y, &z, &w);
+    const f4* const m = c->place;
+    o->at.x = m[0].x * x + m[1].x * y + m[2].x * z + m[3].x * w;
+    o->at.y = m[0].y * x + m[1].y * y + m[2].y * z + m[3].y * w;
+    o->at.z = m[0].z * x + m[1].z * y + m[2].z * z + m[3].z * w;
 }
-static inline void vertex(const cluster* c, uint8_t* o, v4 at, uint32_t colour, float u, float v, float size)
+/* One corner of four particles: eleven words each, `step` bytes from one particle to the next. The last row starts a word
+ * early, so nothing is written past the vertex. */
+static inline void corner(const cluster* c, uint8_t* o, size_t step, unsigned many, f4x3 at, u4 colour, f4 u, f4 v, f4 size)
 {
-    wrf(o, at.x); wrf(o + 4, at.y); wrf(o + 8, at.z);
-    wr(o + 12, c->packed[0]); wr(o + 16, c->packed[1]); wr(o + 20, c->packed[2]);
-    wr(o + 24, colour);
-    wrf(o + 28, u); wrf(o + 32, v); wrf(o + 36, c->share); wrf(o + 40, size);
+    f4 a = at.x, b = at.y, d = at.z, e = as_f4(u4_all(c->packed[0]));
+    f4 f = as_f4(u4_all(c->packed[1])), g = as_f4(u4_all(c->packed[2])), h = as_f4(colour), i = u;
+    f4 j = u, k = v, l = f4_all(c->share), m = size;
+    f4_turn(&a, &b, &d, &e); f4_turn(&f, &g, &h, &i); f4_turn(&j, &k, &l, &m);
+    const f4 one[4] = { a, b, d, e }, two[4] = { f, g, h, i }, three[4] = { j, k, l, m };
+    for (unsigned n = 0; n < many; n++, o += step) {
+        const u4 p = u4_swap(as_u4(one[n])), q = u4_swap(as_u4(two[n])), r = u4_swap(as_u4(three[n]));
+        memcpy(o, &p, 16); memcpy(o + 16, &q, 16); memcpy(o + 28, &r, 16);
+    }
 }
-static void draw_flat(cluster* c, uint32_t i, uint8_t* o)
+static void draw_flat(const cluster* c, const uint32_t i[4], unsigned many, uint8_t* o)
 {
-    particle q;
-    particle_of(c, i, &q);
-    float s, k;
+    four q; f4 s, k;
+    four_of(c, i, many, &q);
     sincos_flat(q.a, &s, &k);
     s *= 0.5f; k *= 0.5f;
-    const v4 a = c->flat[0] * (q.sx * (-k - s)) + c->flat[1] * (q.sy * (k - s));
-    const v4 b = c->flat[0] * (q.sx * (k - s)) + c->flat[1] * (q.sy * (k + s));
-    const float size = (q.sx + q.sy) * 0.5f;
-    const v4 g = q.colour * 255.0f;
-    const uint32_t colour = (tou(g.x) & 255u) << 24 | (tou(g.y) & 255u) << 16 | (tou(g.z) & 255u) << 8 | (tou(g.w) & 255u);
-    vertex(c, o,       q.at + a, colour, q.u0, q.v0, size);
-    vertex(c, o + 44,  q.at + b, colour, q.u1, q.v0, size);
-    vertex(c, o + 88,  q.at - b, colour, q.u0, q.v1, size);
-    vertex(c, o + 132, q.at - a, colour, q.u1, q.v1, size);
+    const f4 ax = q.sx * (-k - s), ay = q.sy * (k - s), bx = q.sx * (k - s), by = q.sy * (k + s);
+    const f4 X = c->flat[0], Y = c->flat[1];
+    const f4x3 a = { X.x * ax + Y.x * ay, X.y * ax + Y.y * ay, X.z * ax + Y.z * ay };
+    const f4x3 b = { X.x * bx + Y.x * by, X.y * bx + Y.y * by, X.z * bx + Y.z * by };
+    const f4 size = (q.sx + q.sy) * 0.5f;
+    const u4 colour = (f4_to_u(q.colour[0] * 255.0f) & 255u) << 24 | (f4_to_u(q.colour[1] * 255.0f) & 255u) << 16 |
+                      (f4_to_u(q.colour[2] * 255.0f) & 255u) << 8 | (f4_to_u(q.colour[3] * 255.0f) & 255u);
+    corner(c, o,       176, many, f4x3_add(q.at, a), colour, q.u0, q.v0, size);
+    corner(c, o + 44,  176, many, f4x3_add(q.at, b), colour, q.u1, q.v0, size);
+    corner(c, o + 88,  176, many, f4x3_sub(q.at, b), colour, q.u0, q.v1, size);
+    corner(c, o + 132, 176, many, f4x3_sub(q.at, a), colour, q.u1, q.v1, size);
 }
-/* centre: the middle vertex's normal counts with a fourth component of 1, so the light's own fourth is added */
-static inline uint32_t lit(const cluster* c, v4 colour, v4 n, int centre)
+/* Light on four corners. The three rows of light that a normal's y scales and the constant one are the cluster's. */
+static inline u4 shade(const cluster* c, f4 r, f4 g, f4 b, u4 alpha, f4 facing, f4 ny)
 {
-    if (centre) n.w = 1.0f;
-    const v4 l = c->light[0] * sat(sum(n * c->light[1]) * (1.0f - c->share) + c->share) + c->light[2] * (n.y + 1.0f) + c->light[3];
-    return tou(sat(colour.x * l.x) * 255.0f + 0.5f) << 24 | tou(sat(colour.y * l.y) * 255.0f + 0.5f) << 16 |
-           tou(sat(colour.z * l.z) * 255.0f + 0.5f) << 8 | tou(sat(colour.w) * 255.0f + 0.5f);
+    const f4 *const l = c->light, s = f4_sat(facing * (1.0f - c->share) + c->share), up = ny + 1.0f;
+    return f4_to_u(f4_sat(r * (l[0].x * s + l[2].x * up + l[3].x)) * 255.0f + 0.5f) << 24 |
+           f4_to_u(f4_sat(g * (l[0].y * s + l[2].y * up + l[3].y)) * 255.0f + 0.5f) << 16 |
+           f4_to_u(f4_sat(b * (l[0].z * s + l[2].z * up + l[3].z)) * 255.0f + 0.5f) << 8 | alpha;
 }
-/* v turned about the unit axis c->Z by the angle with sine s, cosine k */
-static inline v4 turned(const cluster* c, v4 v, float s, float k)
+static inline u4 lit(const cluster* c, const four* q, u4 alpha, f4x3 n)
 {
-    const v4 z = c->Z;
-    return v * k + (z.yzxw * v.zxyw - z.zxyw * v.yzxw) * s + z * (sum(z * v) * (1.0f - k));
+    const f4 d = c->light[1];
+    return shade(c, q->colour[0], q->colour[1], q->colour[2], alpha, n.x * d.x + n.y * d.y + n.z * d.z, n.y);
 }
-static void draw_lit(cluster* c, uint32_t i, uint8_t* o)
+static void draw_lit(const cluster* c, const uint32_t i[4], unsigned many, uint8_t* o)
 {
-    particle q;
-    particle_of(c, i, &q);
-    float s, k;
+    four q; f4 s, k;
+    four_of(c, i, many, &q);
     sincos_of(q.a, &s, &k);
-    const v4 cx = c->flat[0], cy = c->flat[1];                       /* the camera's axes */
-    const v4 rx = turned(c, xyz(c->X), s, k), ry = turned(c, xyz(c->Y), s, k);
-    const v4 a = (cx * (sum(rx * cx) * q.sx) + cy * (sum(rx * cy) * q.sy)) * 0.5f;
-    const v4 b = (cx * (sum(ry * cx) * q.sx) + cy * (sum(ry * cy) * q.sy)) * 0.5f;
-    const float size = (q.sx + q.sy) * 0.5f;
-    const v4 up = c->N * 0x1.996fa8p-4f;                             /* the corners' normals lean outwards */
-    const v4 e = unit(xyz(b - a)) * 0x1.ccd20ap-1f, f = unit(xyz(a + b)) * 0x1.ccd20ap-1f;
-    vertex(c, o,       q.at,         lit(c, q.colour, c->N, 1), (q.u0 + q.u1) * 0.5f, (q.v0 + q.v1) * 0.5f, size);
-    vertex(c, o + 44,  q.at - a + b, lit(c, q.colour, unit(up + e), 0), q.u0, q.v0, size);
-    vertex(c, o + 88,  q.at + a + b, lit(c, q.colour, unit(up + f), 0), q.u1, q.v0, size);
-    vertex(c, o + 132, q.at + a - b, lit(c, q.colour, unit(up - e), 0), q.u1, q.v1, size);
-    vertex(c, o + 176, q.at - a - b, lit(c, q.colour, unit(up - f), 0), q.u0, q.v1, size);
+    const f4 cx = c->flat[0], cy = c->flat[1];                       /* the camera's axes */
+    /* the cluster's axes turned about its normal, seen along the camera's: v*k + (z x v)*s + z*(z.v)*(1-k), dotted */
+    const f4 r = 1.0f - k;
+    const f4 xx = (c->xx.x * k + c->xx.y * s + c->xx.z * r) * q.sx * 0.5f, xy = (c->xy.x * k + c->xy.y * s + c->xy.z * r) * q.sy * 0.5f;
+    const f4 yx = (c->yx.x * k + c->yx.y * s + c->yx.z * r) * q.sx * 0.5f, yy = (c->yy.x * k + c->yy.y * s + c->yy.z * r) * q.sy * 0.5f;
+    const f4x3 a = { cx.x * xx + cy.x * xy, cx.y * xx + cy.y * xy, cx.z * xx + cy.z * xy };
+    const f4x3 b = { cx.x * yx + cy.x * yy, cx.y * yx + cy.y * yy, cx.z * yx + cy.z * yy };
+    const f4 size = (q.sx + q.sy) * 0.5f;
+    const f4 lean = f4_all(0x1.ccd20ap-1f);                          /* the corners' normals lean outwards */
+    const f4x3 up = { f4_all(c->N.x * 0x1.996fa8p-4f), f4_all(c->N.y * 0x1.996fa8p-4f), f4_all(c->N.z * 0x1.996fa8p-4f) };
+    const f4x3 ba = f4x3_sub(b, a), ab = f4x3_add(a, b), e = f4x3_by(f4x3_unit(ba), lean), f = f4x3_by(f4x3_unit(ab), lean);
+    const u4 alpha = f4_to_u(f4_sat(q.colour[3]) * 255.0f + 0.5f);
+    /* centre: the middle vertex's normal counts with a fourth component of 1, so the light's own fourth is added */
+    const u4 middle = shade(c, q.colour[0], q.colour[1], q.colour[2], alpha, f4_all(sum(c->N * c->light[1]) + c->light[1].w), f4_all(c->N.y));
+    corner(c, o,       220, many, q.at,               middle, (q.u0 + q.u1) * 0.5f, (q.v0 + q.v1) * 0.5f, size);
+    corner(c, o + 44,  220, many, f4x3_add(q.at, ba), lit(c, &q, alpha, f4x3_unit(f4x3_add(up, e))), q.u0, q.v0, size);
+    corner(c, o + 88,  220, many, f4x3_add(q.at, ab), lit(c, &q, alpha, f4x3_unit(f4x3_add(up, f))), q.u1, q.v0, size);
+    corner(c, o + 132, 220, many, f4x3_sub(q.at, ba), lit(c, &q, alpha, f4x3_unit(f4x3_sub(up, e))), q.u1, q.v1, size);
+    corner(c, o + 176, 220, many, f4x3_sub(q.at, ab), lit(c, &q, alpha, f4x3_unit(f4x3_sub(up, f))), q.u0, q.v1, size);
+}
+/* What the axis v contributes along the camera's axis u when it is turned about z: with cosine, sine, 1 - cosine. */
+static inline f4 turned(f4 v, f4 z, f4 u)
+{
+    const f4 across = z.yzxw * v.zxyw - z.zxyw * v.yzxw;
+    return (f4){ sum(xyz(v) * u), sum(xyz(across) * u), sum(z * v) * sum(xyz(z) * u), 0.0f };
 }
 
 typedef struct { float key; uint16_t i; } place;
@@ -223,58 +308,74 @@ static void sort_far(place* a, unsigned n)
 void ds2_particles_open(ds2_particles* p, uint8_t* mem, uint32_t argument, int placed)
 {
     const uint8_t* const a = mem + argument;
-    p->mem = mem; p->placed = placed; p->clusters = rd(a); p->list = rd(a + 4); p->lights = rd(a + 0x60);
-    for (unsigned i = 0; i < 16u; i++) p->camera[i >> 2][i & 3u] = rdf(a + 0x20 + 4u * i);
+    do p->task = ++s_task_number; while (!p->task);
+    p->mem = mem; p->placed = placed; p->clusters = be32(a); p->list = be32(a + 4); p->lights = be32(a + 0x60);
+    for (unsigned i = 0; i < 16u; i++) p->camera[i >> 2][i & 3u] = bef(a + 0x20 + 4u * i);
+}
+
+uint32_t ds2_particles_weight(const ds2_particles* p, uint32_t n)
+{
+    const uint8_t* const record = p->mem + p->list + 32u * n;
+    const uint32_t at = be32(record);
+    if (!at || !be32(record + 4)) return 0;
+    const uint32_t first = be32(p->mem + at + 0xB8), last = be32(p->mem + at + 0xBC), places = be32(p->mem + at + 0xC0);
+    if (first >= places || last >= places || places > DS2_CLUSTER_PARTICLES) return 0;
+    const uint32_t many = first > last ? places - first + last + 1u : last - first + 1u;
+    return bef(p->mem + at + 0xD8) < 0.0f ? many : many * 2u;    /* the lit ones: a vertex more, and the light */
 }
 
 unsigned ds2_particles_cluster(const ds2_particles* p, uint32_t n)
 {
     uint8_t* const mem = p->mem;
     const uint8_t* const record = mem + p->list + 32u * n;
-    const uint32_t at = rd(record);
-    if (!at || !rd(record + 4)) return 0;
+    const uint32_t at = be32(record);
+    if (!at || !be32(record + 4)) return 0;
     cluster c;
-    uint8_t* const d = c.d = mem + at;
-    c.p = p; c.mem = mem;
-    const uint32_t places = rd(d + 0xC0), out = rd(d + 0xD4);
-    const int32_t first = (int32_t)rd(d + 0xB8), last = (int32_t)rd(d + 0xBC);
+    uint8_t* const d = mem + at;
+    const uint32_t places = be32(d + 0xC0), out = be32(d + 0xD4);
+    const int32_t first = (int32_t)be32(d + 0xB8), last = (int32_t)be32(d + 0xBC);
     if (!places || places > DS2_CLUSTER_PARTICLES || !out || first < 0 || last < 0 ||
         (uint32_t)first >= places || (uint32_t)last >= places) return 0;
-    const uint32_t kinds = rd(d + 0xE4);
-    c.pos = mem + rd(d + 0xB0); c.birth = mem + rd(d + 0xB4);
-    c.frame = curve_open(mem, rd(d + 0xEC), kinds >> 6); c.colour = curve_open(mem, rd(d + 0x108), kinds);
-    c.width = curve_open(mem, rd(d + 0x10C), kinds >> 2); c.height = curve_open(mem, rd(d + 0x118), kinds >> 4);
-    c.turn = curve_open(mem, rd(d + 0x124), kinds >> 8);
-    c.fx = mem + rd(d + 0x110); c.fy = mem + rd(d + 0x11C);
-    c.start = rd(d + 0x104) ? mem + rd(d + 0x104) : 0;
-    c.angle = mem + rd(d + 0x138); c.back = mem + rd(d + 0x13C);
-    c.fu = rdf(d + 0xF0); c.fv = rdf(d + 0xF4); c.across = rd(d + 0xF8); c.frames = rd(d + 0x100);
-    c.now = rdf(d + 0x70); c.w = rdf(d + 0x74); c.h = rdf(d + 0x78);
-    c.dt = c.now - rdf(d + 0x130);
+    const uint32_t kinds = be32(d + 0xE4);
+    c.pos = mem + be32(d + 0xB0); c.birth = mem + be32(d + 0xB4);
+    c.frame = curve_open(mem, p->task, be32(d + 0xEC), kinds >> 6, 0, 0); c.colour = curve_open(mem, p->task, be32(d + 0x108), kinds, 1, 1);
+    c.width = curve_open(mem, p->task, be32(d + 0x10C), kinds >> 2, 0, 2); c.height = curve_open(mem, p->task, be32(d + 0x118), kinds >> 4, 0, 3);
+    c.turn = curve_open(mem, p->task, be32(d + 0x124), kinds >> 8, 0, 4);
+    if (!c.frame || !c.colour || !c.width || !c.height || !c.turn) {
+        static int told;
+        if (!told) { told = 1; fprintf(stderr, "[engine2] particles: a curve of more than %d keys, its cluster is not drawn\n", KEYS); }
+        return 0;
+    }
+    c.fx = mem + be32(d + 0x110); c.fy = mem + be32(d + 0x11C);
+    c.start = be32(d + 0x104) ? mem + be32(d + 0x104) : 0;
+    c.angle = mem + be32(d + 0x138); c.back = mem + be32(d + 0x13C);
+    c.fu = bef(d + 0xF0); c.fv = bef(d + 0xF4); c.across = be32(d + 0xF8); c.frames = be32(d + 0x100);
+    c.now = bef(d + 0x70); c.w = bef(d + 0x74); c.h = bef(d + 0x78);
+    c.dt = c.now - bef(d + 0x130);
     for (unsigned i = 0; i < 4u; i++) c.base[i] = (float)d[0x7C + i] / 255.0f;
-    for (unsigned i = 0; i < 4u; i++) c.world[i] = (v4){ rdf(d + 0x40 + 4u * i), rdf(d + 0x50 + 4u * i), rdf(d + 0x60 + 4u * i), i == 3u ? 1.0f : 0.0f };
+    for (unsigned i = 0; i < 4u; i++) c.world[i] = (f4){ bef(d + 0x40 + 4u * i), bef(d + 0x50 + 4u * i), bef(d + 0x60 + 4u * i), i == 3u ? 1.0f : 0.0f };
     memcpy(c.place, c.world, sizeof c.place);
-    if (p->placed) for (unsigned i = 0; i < 4u; i++) { c.place[i] = (v4){ 0, 0, 0, i == 3u }; if (i < 3u) c.place[i][i] = 1.0f; }
-    v4 cam[4];
+    if (p->placed) for (unsigned i = 0; i < 4u; i++) { c.place[i] = (f4){ 0, 0, 0, i == 3u }; if (i < 3u) c.place[i][i] = 1.0f; }
+    f4 cam[4];
     memcpy(cam, p->camera, sizeof cam);
-    const float share = rdf(d + 0xD8);
+    const float share = bef(d + 0xD8);
     c.lit = !(share < 0.0f);
     c.share = c.lit ? share : 0.0f;
     const int upright = d[0x34] != 0, faces = d[0xDC] != 0;
     c.X = faces ? cam[0] : c.world[0];
-    c.Y = faces ? upright ? (v4){ 0, 1, 0, 0 } : cam[1] : c.world[1];
-    v4 z = faces ? upright ? cam[2] * (v4){ 1, 0, 1, 0 } : cam[2] : c.world[2];
-    if (!(fabsf(z.x) > 0x1p-23f || fabsf(z.y) > 0x1p-23f || fabsf(z.z) > 0x1p-23f || fabsf(z.w) > 0x1p-23f)) z = (v4){ 0, 0, 1, 0 };
+    c.Y = faces ? upright ? (f4){ 0, 1, 0, 0 } : cam[1] : c.world[1];
+    f4 z = faces ? upright ? cam[2] * (f4){ 1, 0, 1, 0 } : cam[2] : c.world[2];
+    if (!(fabsf(z.x) > 0x1p-23f || fabsf(z.y) > 0x1p-23f || fabsf(z.z) > 0x1p-23f || fabsf(z.w) > 0x1p-23f)) z = (f4){ 0, 0, 1, 0 };
     c.Z = unit(xyz(z));
     c.N = xyz(c.Y.yzxw * c.X.zxyw - c.Y.zxyw * c.X.yzxw);
     c.flat[0] = c.lit ? cam[0] : c.X; c.flat[1] = c.lit ? cam[1] : c.Y;
-    const int packs = c.lit || rd(d + 0x28);
+    const int packs = c.lit || be32(d + 0x28);
     c.packed[0] = packs ? pack(c.N) : 0u; c.packed[1] = packs ? pack(c.Y) : 0u; c.packed[2] = packs ? pack(c.X) : 0u;
     if (c.lit) {
-        const uint32_t l = rd(d + 0xE8);
-        c.light[0] = (v4){ 1, 1, 1, 1 }; c.light[1] = (v4){ 0, 0, 1, 0 };        /* the program's own default */
-        c.light[2] = (v4){ 0, 0, 0, 0 }; c.light[3] = (v4){ 0.5f, 0.5f, 0.5f, 1.0f };
-        if (p->lights && l < 64u) for (unsigned i = 0; i < 4u; i++) c.light[i] = rdv(mem + p->lights + 64u * l + 16u * i);
+        const uint32_t l = be32(d + 0xE8);
+        c.light[0] = (f4){ 1, 1, 1, 1 }; c.light[1] = (f4){ 0, 0, 1, 0 };        /* the program's own default */
+        c.light[2] = (f4){ 0, 0, 0, 0 }; c.light[3] = (f4){ 0.5f, 0.5f, 0.5f, 1.0f };
+        if (p->lights && l < 64u) for (unsigned i = 0; i < 4u; i++) c.light[i] = bef4(mem + p->lights + 64u * l + 16u * i);
     }
     /* the order: as they lie in the ring, or far ones first */
     place order[DS2_CLUSTER_PARTICLES];
@@ -283,8 +384,8 @@ unsigned ds2_particles_cluster(const ds2_particles* p, uint32_t n)
     for (uint32_t i = sorted && first > last ? 0u : (uint32_t)first, left = first > last ? places - (uint32_t)first + (uint32_t)last + 1u : (uint32_t)(last - first) + 1u; left; left--) {
         order[count].i = (uint16_t)i;
         if (sorted) {
-            const v4 q = rdv(c.pos + 16u * i);
-            const v4 r = xyz(c.place[0] * q.x + c.place[1] * q.y + c.place[2] * q.z + c.place[3] * q.w - cam[3]);
+            const f4 q = bef4(c.pos + 16u * i);
+            const f4 r = xyz(c.place[0] * q.x + c.place[1] * q.y + c.place[2] * q.z + c.place[3] * q.w - cam[3]);
             order[count].key = sum(r * r);
         }
         count++;
@@ -292,9 +393,18 @@ unsigned ds2_particles_cluster(const ds2_particles* p, uint32_t n)
         else if (++i == places) i = 0;
     }
     if (sorted) sort_far(order, count);
+    if (c.lit) {
+        const f4 cx = xyz(c.flat[0]), cy = xyz(c.flat[1]), X = xyz(c.X), Y = xyz(c.Y);
+        c.xx = turned(X, c.Z, cx); c.xy = turned(X, c.Z, cy); c.yx = turned(Y, c.Z, cx); c.yy = turned(Y, c.Z, cy);
+    }
     uint8_t* o = mem + out;
-    if (c.lit) for (unsigned i = 0; i < count; i++, o += 220) draw_lit(&c, order[i].i, o);
-    else for (unsigned i = 0; i < count; i++, o += 176) draw_flat(&c, order[i].i, o);
+    const size_t step = c.lit ? 220u : 176u;
+    for (unsigned i = 0; i < count; i += 4u, o += 4u * step) {
+        const unsigned many = count - i < 4u ? count - i : 4u;
+        uint32_t four[4];                                        /* the last few: the last one repeated, not written */
+        for (unsigned k = 0; k < 4u; k++) four[k] = order[k < many ? i + k : i + many - 1u].i;
+        if (c.lit) draw_lit(&c, four, many, o); else draw_flat(&c, four, many, o);
+    }
     memcpy(d + 0x130, d + 0x70, 4);
     return count;
 }

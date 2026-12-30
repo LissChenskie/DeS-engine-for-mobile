@@ -11,9 +11,12 @@ typedef struct ds2_particles {
     uint32_t list;           /* address of the 32-byte records */
     uint32_t lights;         /* address of 64 lights of 64 bytes, or 0 */
     float    camera[4][4];
+    uint32_t task;           /* a number of its own: curves read for it are good until the next */
     int      placed;         /* spu_0004: positions are the world's already */
 } ds2_particles;
 void ds2_particles_open(ds2_particles* p, uint8_t* mem, uint32_t argument, int placed);
+/* About how many particles cluster n holds: the work it is. */
+uint32_t ds2_particles_weight(const ds2_particles* p, uint32_t n);
 /* Clusters do not depend on each other: any thread may draw any of them, each once. Returns the particles drawn. */
 unsigned ds2_particles_cluster(const ds2_particles* p, uint32_t n);
 #endif

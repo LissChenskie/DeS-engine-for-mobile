@@ -251,7 +251,7 @@ const char* default_pins() {
         snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
         FILE* f = fopen(p, "r");
         if (c == 8) { if (f) fclose(f); return f ? nullptr : cap[4] >= cap[0] * 3 / 2 && cap[0] == cap[3] && cap[4] == cap[7]
-            ? "MAIN=80:-14;Havok=a0:-14;ChrProxy=60:-12;ChrIns=80:-12;HighGraphic=40:-14;FXHG=40:-8;Thread-2=20:-14;spu dispatch=10:-14;_synth2=f0:-6;"
+            ? "MAIN=80:-14;Havok=a0:-14;ChrProxy=60:-12;ChrIns=80:-12;HighGraphic=40:-14;FXHG=40:-8;Thread-2=20:-14;vk record=d0:-12;vk submit=f:-10;spu dispatch=10:-14;_synth2=f0:-6;"
               "mali-cmar=3f:-12;vk submit=30:-12;"
               "cellAudio mix=0f;_cellsurMix=0f;_sys_Mixer=0f;MOMixer=0f;MOStream=0f;AudioTrack=0f" : nullptr; }
         if (!f) return nullptr;
