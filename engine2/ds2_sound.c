@@ -12,6 +12,9 @@
 #include "ds2_sound.h"
 #include <pthread.h>
 #include <string.h>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 
 typedef float v4 __attribute__((vector_size(16)));
 typedef uint8_t b16 __attribute__((vector_size(16)));
@@ -28,8 +31,16 @@ static inline v4 turn(v4 v) { return (v4)__builtin_shufflevector((b16)v, (b16)v,
 static inline v4 get4(const uint8_t* p) { v4 v; memcpy(&v, p, 16); return turn(v); }
 static inline void put4(uint8_t* p, v4 v) { v = turn(v); memcpy(p, &v, 16); }
 
-static void reals(float* to, const uint8_t* from, unsigned n) { for (unsigned i = 0; i < n; i++) to[i] = real(from + 4 * i); }
-static void put_reals(uint8_t* to, const float* from, unsigned n) { for (unsigned i = 0; i < n; i++) put_real(to + 4 * i, from[i]); }
+static inline void reals(float* restrict to, const uint8_t* restrict from, unsigned n)
+{
+    while (n >= 4) { const v4 v = get4(from); memcpy(to, &v, 16); to += 4; from += 16; n -= 4; }
+    for (unsigned i = 0; i < n; i++) to[i] = real(from + 4 * i);
+}
+static inline void put_reals(uint8_t* restrict to, const float* restrict from, unsigned n)
+{
+    while (n >= 4) { v4 v; memcpy(&v, from, 16); put4(to, v); to += 16; from += 4; n -= 4; }
+    for (unsigned i = 0; i < n; i++) put_real(to + 4 * i, from[i]);
+}
 
 /* The filter between samples: 256 places, four weights each. The program keeps them as 512 floats. */
 static float s_filter[256][4] __attribute__((aligned(16)));
@@ -65,13 +76,18 @@ static int next_block(const uint8_t* mem, const uint8_t* store, uint8_t* v)
     const unsigned shift = v[0] & 15u, kind = v[0] >> 4;
     const float scale = shift < 13u ? 1.0f / (float)(8u << shift) : 0.0f, a = first[kind], b = second[kind];
     float s1 = real(v + 128), s2 = real(v + 132);
-    for (unsigned i = 0; i < BLOCK; i++) {
-        const uint8_t two = v[2 + i / 2];
-        const int four = (int8_t)(i & 1u ? two & 0xF0u : two << 4) >> 4;
-        const float s = b * s2 + (a * s1 + (float)four * scale);
-        s2 = s1; s1 = s;
-        put_real(v + 16 + 4 * i, s);
+    float in[BLOCK], out[BLOCK];
+    for (unsigned i = 0; i < BLOCK / 2; i++) {
+        const uint8_t two = v[2 + i];
+        in[2 * i] = (float)((int8_t)(two << 4) >> 4) * scale;
+        in[2 * i + 1] = (float)((int8_t)two >> 4) * scale;
     }
+    for (unsigned i = 0; i < BLOCK; i++) {
+        const float s = b * s2 + (a * s1 + in[i]);
+        s2 = s1; s1 = s;
+        out[i] = s;
+    }
+    put_reals(v + 16, out, BLOCK);
     put_real(v + 128, s1); put_real(v + 132, s2);
     put(v + 144, 0);
     return 1;
@@ -111,6 +127,23 @@ static int play(const uint8_t* mem, const uint8_t* store, uint8_t* v, float spee
     end = 4 + BLOCK - next;
     float place = real(v + 168);
     for (unsigned i = 0; i < n; i++) {
+#ifdef __aarch64__
+        /* four at a time while the line holds what they need: the same steps in the same order */
+        while (speed >= 0.0f && speed <= 3.5f && i + 4 <= n) {
+            const float p1 = place + speed, p2 = p1 + speed, p3 = p2 + speed;
+            const int f0 = (int)(place * 256.0f), f1 = (int)(p1 * 256.0f), f2 = (int)(p2 * 256.0f), f3 = (int)(p3 * 256.0f);
+            const int d = (f0 >> 8) - whole, last = (f3 >> 8) - whole;
+            if (d < 0 || d > 4 || last < d || (int)at + last > (int)end - 4) break;
+            const float* const l = line + at - whole;
+            const float32x4_t m0 = vmulq_f32(vld1q_f32(l + (f0 >> 8)), vld1q_f32(s_filter[f0 & 255]));
+            const float32x4_t m1 = vmulq_f32(vld1q_f32(l + (f1 >> 8)), vld1q_f32(s_filter[f1 & 255]));
+            const float32x4_t m2 = vmulq_f32(vld1q_f32(l + (f2 >> 8)), vld1q_f32(s_filter[f2 & 255]));
+            const float32x4_t m3 = vmulq_f32(vld1q_f32(l + (f3 >> 8)), vld1q_f32(s_filter[f3 & 255]));
+            vst1q_f32(out + i, vpaddq_f32(vpaddq_f32(m0, m1), vpaddq_f32(m2, m3)));
+            at += (unsigned)last; whole = f3 >> 8; place = p3 + speed; i += 4;
+        }
+        if (i >= n) break;
+#endif
         const int fine = (int)(place * 256.0f), now = fine >> 8;
         int go = now - whole;
         if (go > 4) go = 4;                                 /* as the old program: it never skips samples */
@@ -212,6 +245,8 @@ static void fader(uint8_t* f, uint8_t* out, unsigned n)
     put_reals(out, s, n);
 }
 
+static inline int loud(v4 v) { uint64_t t[2]; memcpy(t, &v, 16); return ((t[0] | t[1]) & 0x7FFFFFFF7FFFFFFFull) != 0; }
+
 int ds2_sound_group(const uint8_t* mem, uint8_t* store, uint32_t group, uint32_t count)
 {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -239,7 +274,9 @@ int ds2_sound_group(const uint8_t* mem, uint8_t* store, uint32_t group, uint32_t
         put_reals(o, s, count);
         if (!sounds) continue;
         const v4 a = get4(g + 2048 + 16 * i), b = get4(g + 2560 + 16 * i);
-        for (unsigned k = 0; k < count; k++) { near[k] += a * s[k]; far[k] += b * s[k]; }
+        /* a mix the voice is not heard in stays as it is: 0 times a finite sample adds nothing */
+        if (loud(a)) for (unsigned k = 0; k < count; k++) near[k] += a * s[k];
+        if (loud(b)) for (unsigned k = 0; k < count; k++) far[k] += b * s[k];
     }
     for (unsigned k = 0; k < count; k++) { put4(g + 3072 + 16 * k, near[k]); put4(g + 4096 + 16 * k, far[k]); }
     return 1;

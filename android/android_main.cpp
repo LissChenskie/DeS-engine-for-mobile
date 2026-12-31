@@ -307,7 +307,21 @@ void* pin_thread(void*) {
     }
     if (!spec || !strchr(spec, '=')) return nullptr;
     const char* const other = getenv("DES_PIN_B");   /* DES_AB=pins: this one against it */
-    for (;;) { pin_threads(other && ps3_ab(PS3_AB_PINS) ? other : spec); sleep(other ? 1 : 2); }
+    /* DES_PIN_LIVE=<file>: "name=mask:nice;..." is read from there again every second and goes before the usual pins (the
+     * first one that fits a thread counts), so that several placements can be compared within one run. */
+    const char* const live = getenv("DES_PIN_LIVE");
+    static char both[2048];
+    for (;;) {
+        const char* now = other && ps3_ab(PS3_AB_PINS) ? other : spec;
+        if (live) {
+            char more[1024] = "";
+            if (FILE* f = fopen(live, "r")) { if (!fgets(more, sizeof more, f)) more[0] = 0; fclose(f); more[strcspn(more, "\r\n")] = 0; }
+            snprintf(both, sizeof both, "%s%s%s", more, *more ? ";" : "", spec);
+            now = both;
+        }
+        pin_threads(now);
+        sleep(other || live ? 1 : 2);
+    }
     return nullptr;
 }
 

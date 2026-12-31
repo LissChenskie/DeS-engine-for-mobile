@@ -414,6 +414,8 @@ if(ANDROID)
     # The launcher's choice of a Vulkan driver. A source, not a library: the backend's reference to it is weak.
     target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../android/drivers/vk_driver_open.cpp)
     file(GLOB DES_ENGINE2 ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_state.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_textures.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_program.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_draw.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_live.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_particles.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_tasks.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_animation.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_movement.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_sound.c ${CMAKE_CURRENT_SOURCE_DIR}/../engine2/ds2_physics.c)
+    # the target-wide -O1 is there for the size of the lifted files; these are small and run hot
+    set_source_files_properties(${DES_ENGINE2} PROPERTIES COMPILE_OPTIONS "-O3;-fno-stack-protector")
     target_sources(${PROJECT_NAME} PRIVATE ${DES_ENGINE2})   # docs/ENGINE2.md
     target_link_options(${PROJECT_NAME} PRIVATE
         -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--exclude-libs,ALL
@@ -536,6 +538,11 @@ endif()
 # come after the block above, which replaces each file's options.
 set(DS_PPU_O2_UNITS 013 014 015 016 040 056 061 074 075 116 126 CACHE STRING
     "ppu_recomp_NNN.cpp units built at -O2")
+# A phone runs hot elsewhere: these 39 of 129 have four fifths of the time in lifted code on a Galaxy A51 (samples of all
+# threads, Boletaria).
+if(ANDROID AND "$ENV{DES_PPU_O2_UNITS}" STREQUAL "")
+    set(DS_PPU_O2_UNITS 012 013 014 015 016 020 022 023 024 025 026 029 040 056 061 062 064 074 075 077 085 086 087 089 090 092 093 104 105 106 107 109 112 114 115 116 117 120 126)
+endif()
 foreach(u IN LISTS DS_PPU_O2_UNITS)
     if(MSVC)
         set_source_files_properties("${RECOMP_DIR}/ppu_recomp_${u}.cpp" PROPERTIES COMPILE_OPTIONS "/w;/bigobj${DS_PPU_SIMD};-O2")
