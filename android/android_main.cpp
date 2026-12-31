@@ -244,6 +244,8 @@ void pin_threads(const char* spec) {
 // The physics thread has no core of its own: the game logic sleeps while it steps (31 of 75 ms in Boletaria), so it shares that
 // one, or takes the drawing thread's. ChrInsMan hands work to ChrProxy 1,500 times a second without waiting for it: on one
 // core each handover put it off the core, and the game logic waits for ChrInsMan at the end of the frame.
+// It loses 10 ms a frame to the game thread on that core, yet given cores 4, 6 and 7 the game waited for it as long and
+// the fps fell (32.0 -> 25.1, one run each).
 const char* default_pins() {
     long cap[8];
     for (int c = 0; c < 9; c++) {
