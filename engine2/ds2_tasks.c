@@ -49,7 +49,13 @@ static pthread_once_t  s_once = PTHREAD_ONCE_INIT;
 static int             s_which = ~0;
 static _Atomic uint64_t s_tasks, s_drawn, s_ns, s_helped, s_runs, s_messages;
 
+/* How long a kind of job takes, for the log: one job in 32 is timed and counts for all of them. On the Galaxy A51 a look at
+ * the clock costs 2.3 us, and there are thousands of jobs a second (runtime/platform/ps3_fast_clock.h). */
 static uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
+
+static __thread uint32_t s_lap;
+static inline uint64_t begin(void) { return (s_lap++ & 31u) ? 0u : now(); }
+static inline uint64_t lap(uint64_t t0) { return t0 ? 32u * (now() - t0) : 0u; }
 
 /* A kind of job's numbers, kept by the thread and added to the totals now and then. */
 #define KEEP 64u
@@ -172,7 +178,7 @@ static int particles(uint8_t* mem, uint32_t argument, int placed)
     const uint32_t n = w.p.clusters;
     if (n > CLUSTERS) return 0;
     if (!n) return 1;
-    const uint64_t t0 = now();
+    const uint64_t t0 = begin();
     uint32_t q; memcpy(&q, mem + argument + 8, 4);
     w.queue = __builtin_bswap32(q);
     w.told = 0; w.guests = 0; w.workers = 1u + HELPERS;
@@ -195,7 +201,7 @@ static int particles(uint8_t* mem, uint32_t argument, int placed)
         pthread_mutex_unlock(&s_lock);
     }
     const uint64_t drawn = atomic_fetch_add(&s_drawn, atomic_load(&w.particles)) + atomic_load(&w.particles);
-    const uint64_t ns = atomic_fetch_add(&s_ns, now() - t0) + (now() - t0), k = atomic_fetch_add(&s_tasks, 1u) + 1u;
+    const uint64_t took = lap(t0), ns = atomic_fetch_add(&s_ns, took) + took, k = atomic_fetch_add(&s_tasks, 1u) + 1u;
     if (k == 1u || k % 2000u == 0u)
         fprintf(stderr, "[engine2] particles: %llu tasks, %.0f particles, %.2f ms, %.1f runs and %.1f messages each, clusters drawn by helpers %llu\n",
                 (unsigned long long)k, (double)drawn / (double)k, (double)ns / (double)k / 1e6, (double)atomic_load(&s_runs) / (double)k,
@@ -210,10 +216,10 @@ int ds2_animation_job(const uint8_t* store, uint32_t at, int combine)
     static totals all; static _Thread_local tally mine; uint64_t t[3];
     pthread_once(&s_once, start);
     if (!(s_which & 2)) return 0;
-    const uint64_t t0 = now();
+    const uint64_t t0 = begin();
     const uint8_t* const job = store + (at & 0x3FFFFu);
     const int done = combine ? ds2_animation_combine(vm_base, job) : ds2_animation_sample(vm_base, job);
-    if (count(&mine, &all, now() - t0, done, 20000u, t)) {
+    if (count(&mine, &all, lap(t0), done, 20000u, t)) {
         uint32_t kept[2]; ds2_animation_kept(kept);
         fprintf(stderr, "[engine2] animation: %llu jobs, %.3f ms each, %llu left to the old program, %u frames kept, %u unpacked\n",
                 (unsigned long long)t[0], (double)t[1] / (double)t[0] / 1e6, (unsigned long long)t[2], kept[0], kept[1]);
@@ -232,10 +238,10 @@ int ds2_movement_job(uint8_t* parameters)
     memcpy(&groups, parameters, 4); memcpy(&list, parameters + 4, 4);
     groups = __builtin_bswap32(groups); list = __builtin_bswap32(list);
     if (!(s_which & 4) || !groups) return 0;
-    const uint64_t t0 = now();
+    const uint64_t t0 = begin();
     const int done = ds2_movement(vm_base, list, groups, parameters + 16);
     if (done) memset(parameters, 0, 4);
-    if (count(&mine, &all, now() - t0, done, 2000u, t))
+    if (count(&mine, &all, lap(t0), done, 2000u, t))
         fprintf(stderr, "[engine2] movement: %llu jobs, %.3f ms each, %llu left to the old program\n",
                 (unsigned long long)t[0], (double)t[1] / (double)t[0] / 1e6, (unsigned long long)t[2]);
     return done;
@@ -248,9 +254,9 @@ int ds2_sound_job(uint8_t* store, uint32_t group, uint32_t samples)
     static totals all; static _Thread_local tally mine; uint64_t t[3];
     pthread_once(&s_once, start);
     if (!(s_which & 8)) return 0;
-    const uint64_t t0 = now();
+    const uint64_t t0 = begin();
     const int done = ds2_sound_group(vm_base, store, group & 0x3FFFFu, samples);
-    if (count(&mine, &all, now() - t0, done, 50000u, t))
+    if (count(&mine, &all, lap(t0), done, 50000u, t))
         fprintf(stderr, "[engine2] sound: %llu groups of voices, %u samples, %.3f ms each, %llu left to the old program\n",
                 (unsigned long long)t[0], samples, (double)t[1] / (double)t[0] / 1e6, (unsigned long long)t[2]);
     return done;
