@@ -149,6 +149,8 @@ public class LauncherActivity extends Activity {
         private final RectF playBtn = new RectF();
         private Bitmap art;
         private Opt storage;          // where the game files are; null when they are in neither of the app's folders
+        private final List<Opt> all = new ArrayList<>();       // every row; opts is the page on the screen
+        private Opt page, preset;     // which page; the graphics rows set together
         private Opt battery, background;   // switches of the system, not lines of the settings file (Background)
         private File card;
         private int asked = -1;       // the storage choice waiting for its second tap
@@ -264,20 +266,22 @@ public class LauncherActivity extends Activity {
                 opts.add(storage);
             }
 
+            graphics();
             Map<String, String> ini = readIni(new File(dir, "launcher.ini"));
-            for (Opt o : opts) {
+            for (Opt o : all) {
                 String v = o.key.isEmpty() ? null : ini.get(o.key);
                 if (v == null) continue;
                 for (int i = 0; i < o.values.length; i++) if (o.values[i].equals(v) && !o.off[i]) o.sel = i;
             }
             driverFailed = Drivers.failed(ctx);
             if (driverFailed != null) {      // back to the phone's driver, until it is chosen again
-                for (Opt o : opts) if (o.key.equals(Drivers.KEY)) o.sel = 0;
+                for (Opt o : all) if (o.key.equals(Drivers.KEY)) o.sel = 0;
                 save();
                 Drivers.clearFailed(ctx);
             }
             Map<String, String> des = readIni(new File(dir, "des.ini"));
-            for (Opt o : opts) if (des.containsKey(o.key)) overridden.add(o.title);
+            for (Opt o : all) if (des.containsKey(o.key)) overridden.add(o.title);
+            presetNow();
 
             try {
                 File pic = new File(gameDir, "PS3_GAME/PIC1.PNG");   // the disc's own picture, read from your game files
@@ -293,7 +297,7 @@ public class LauncherActivity extends Activity {
         private void save() {
             try (FileWriter w = new FileWriter(new File(dir, "launcher.ini"))) {
                 w.write("# Written by the app's first screen. des.ini beside it overrides these lines.\n");
-                for (Opt o : opts) if (!o.key.isEmpty() && !o.values[o.sel].isEmpty()) w.write(o.key + "=" + o.values[o.sel] + "\n");
+                for (Opt o : all) if (!o.key.isEmpty() && !o.values[o.sel].isEmpty()) w.write(o.key + "=" + o.values[o.sel] + "\n");
             } catch (Exception e) { /* the game then starts with its defaults */ }
         }
 
@@ -306,9 +310,73 @@ public class LauncherActivity extends Activity {
                 return;
             }
             if (o == background) { if (i != o.sel) Background.appPage(LauncherActivity.this); return; }
+            if (o == page) { o.sel = i; show(i); focus = 0; invalidate(); return; }
+            if (o == preset) {
+                if (i >= PRESETS.length) return;               // "Own" is what the rows below make
+                for (int k = 0; k < PRESET_KEYS.length; k++) set(PRESET_KEYS[k], PRESETS[i][k]);
+            }
             o.sel = i;
+            presetNow();
             save();
             invalidate();
+        }
+
+        // ---- the page of the picture: the game's full picture unless something is chosen here
+        private final String[] PRESET_KEYS = { "DES_MOTION_BLUR", "DES_DOF", "DES_DETAIL", "DES_SHADOW_RES", "DES_SHADOW_SOFT", "PS3_AA", "PS3_SHARPEN" };
+        private final String[][] PRESETS = {
+                { "", "", "", "", "", "", "" },                 // Full
+                { "", "", "1", "", "", "", "" },                // Light: nothing one would see
+                { "0", "0", "2", "1024", "", "", "" } };        // Fast
+
+        private void graphics() {
+            preset = new Opt("Picture", "", new String[] { "Full", "Light", "Fast", "Own" }, new String[] { "", "", "", "" },
+                    new String[] { "The game's whole picture.",
+                            "Leaves out only what is a few pixels big far away.",
+                            "No motion blur, no depth of field, smaller shadow map, fewer tiny things far away.",
+                            "Set by the rows below." });
+            Opt blur = new Opt("Motion blur", "DES_MOTION_BLUR", new String[] { "On", "Off" }, new String[] { "", "0" },
+                    new String[] { "As the game has it.", "A sharp picture while the camera turns, and less GPU work just then." });
+            Opt dof = new Opt("Depth of field", "DES_DOF", new String[] { "On", "Off" }, new String[] { "", "0" },
+                    new String[] { "What is far away is blurred, as the game has it.", "Far away is sharp too. A little less GPU work." });
+            Opt detail = new Opt("Far details", "DES_DETAIL", new String[] { "All", "Fewer", "Fewest" }, new String[] { "", "1", "2" },
+                    new String[] { "Everything is drawn.",
+                            "Things under 4 pixels are left out, and their shadows.",
+                            "Things under 10 pixels are left out. May be seen when they appear." });
+            List<Opt> pic = new ArrayList<>();
+            pic.add(preset); pic.add(blur); pic.add(dof); pic.add(detail);
+            for (String k : new String[] { "DES_SHADOW_RES", "DES_SHADOW_SOFT", "PS3_AA", "PS3_SHARPEN", "PS3_ANISO" })
+                for (Opt o : opts) if (o.key.equals(k)) { pic.add(o); break; }
+            opts.removeAll(pic);
+            page = new Opt("Settings", "", new String[] { "Game", "Graphics" }, new String[] { "", "" },
+                    new String[] { "How the game runs.", "What is drawn, and what may be left out for more frames." });
+            first = new ArrayList<>(opts); second = pic;
+            all.add(page); all.addAll(first); all.addAll(second);
+            show(0);
+        }
+        private List<Opt> first, second;
+
+        private void show(int which) {
+            opts.clear();
+            opts.add(page);
+            opts.addAll(which == 0 ? first : second);
+        }
+
+        private String get(String key) {
+            for (Opt o : all) if (o.key.equals(key)) return o.values[o.sel];
+            return "";
+        }
+
+        private void set(String key, String value) {
+            for (Opt o : all) if (o.key.equals(key)) for (int i = 0; i < o.values.length; i++) if (o.values[i].equals(value) && !o.off[i]) o.sel = i;
+        }
+
+        private void presetNow() {
+            preset.sel = PRESETS.length;
+            for (int p = PRESETS.length - 1; p >= 0; p--) {
+                boolean same = true;
+                for (int k = 0; k < PRESET_KEYS.length; k++) same &= get(PRESET_KEYS[k]).equals(PRESETS[p][k]);
+                if (same) preset.sel = p;
+            }
         }
 
         /** The two switches as the system has them now. */
@@ -489,7 +557,7 @@ public class LauncherActivity extends Activity {
 
             // Right: the settings, one row each; the focused one is marked and explained underneath.
             final float rx = W * 0.44f, rw = W - rx - 1.6f * u;
-            final float rowH = Math.min(2.05f, 13.2f / opts.size()) * u, top = 1.6f * u, labelW = 6.0f * u;
+            final float rowH = Math.min(1.75f, 13.2f / opts.size()) * u, top = 1.6f * u, labelW = 6.0f * u;
             final float chipH = Math.min(1.4f * u, rowH - 0.14f * u);     // many rows: lower chips, never overlapping ones
             for (int r = 0; r < opts.size(); r++) {
                 Opt o = opts.get(r);

@@ -419,7 +419,9 @@ if(ANDROID)
         -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--exclude-libs,ALL
         # The profile marks functions hot and unlikely; kept apart they fill 90 MB of code from one end, where the
         # default leaves them in file order and a Cortex-A73 keeps missing its instruction TLB.
-        -Wl,-z,keep-text-section-prefix)
+        -Wl,-z,keep-text-section-prefix
+        # ... and in the order of how often they run (tools/func_order.py)
+        -Wl,--symbol-ordering-file=${CMAKE_CURRENT_SOURCE_DIR}/../android/func_order.txt -Wl,--no-warn-symbol-ordering)
 endif()
 
 # The runtime is C++, and on Apple also Objective-C. Letting CMake infer the
