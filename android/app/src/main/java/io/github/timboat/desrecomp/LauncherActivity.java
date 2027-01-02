@@ -200,17 +200,19 @@ public class LauncherActivity extends Activity {
                     new String[] { "The game's own filtering.",
                             "Floors and walls stay sharp at a distance.",
                             "The sharpest ground. Usually free on a recent GPU." }));
-            opts.add(new Opt("Screen", "DES_DISPLAY_HZ",
+            opts.add(new Opt("Screen rate", "DES_DISPLAY_HZ",
                     new String[] { "120 Hz", "System" }, new String[] { "", "0" },
                     new String[] { "Asks for the screen's 120 Hz mode when it has one: a late frame is shown sooner.",
                             "Leaves the screen at the rate the system picks." }));
             opts.add(2, new Opt("Resolution", "DES_RES_SCALE",
-                    new String[] { "720p", "540p", "480p", "360p" }, new String[] { "720p", "540p", "480p", "360p" },
-                    new String[] { "The console's own size. For fast phones.",
+                    new String[] { "1080p", "900p", "720p", "540p", "480p", "360p" }, new String[] { "1080p", "900p", "720p", "540p", "480p", "360p" },
+                    new String[] { "The screen's own height. More than twice the GPU work of 720p: slow on a Galaxy A51.",
+                            "Half as much work again as 720p.",
+                            "The console's own size. For fast phones.",
                             "960x544-class picture: close to half the GPU work of 720p.",
                             "For mid-range GPUs such as the Galaxy A51's Mali-G72.",
                             "The least GPU work. Small text gets hard to read." }));
-            opts.get(2).sel = midRange(ctx) ? 1 : 0;
+            opts.get(2).sel = midRange(ctx) ? 3 : 2;
             opts.add(new Opt("New engine", "DES_ENGINE2",
                     new String[] { "On", "Off" }, new String[] { "", "0" },
                     new String[] { "The rewritten drawing path.",
@@ -322,43 +324,69 @@ public class LauncherActivity extends Activity {
         }
 
         // ---- the page of the picture: the game's full picture unless something is chosen here
-        private final String[] PRESET_KEYS = { "DES_MOTION_BLUR", "DES_DOF", "DES_DETAIL", "DES_SHADOW_RES", "DES_SHADOW_SOFT", "PS3_AA", "PS3_SHARPEN" };
+        private final String[] PRESET_KEYS = { "DES_MOTION_BLUR", "DES_DOF", "DES_DETAIL", "DES_SHADOW_RES", "DES_SHADOW_SOFT", "PS3_AA", "PS3_SHARPEN",
+                "DES_SHADOWS", "DES_GLOW", "DES_HAZE", "DES_TEX" };
         private final String[][] PRESETS = {
-                { "", "", "", "", "", "", "" },                 // Full
-                { "", "", "1", "", "", "", "" },                // Light: nothing one would see
-                { "0", "0", "2", "1024", "", "", "" } };        // Fast
+                { "", "", "", "", "", "", "", "", "", "", "" },                 // Full
+                { "", "", "1", "", "", "", "", "", "", "", "" },                // Light: nothing one would see
+                { "0", "0", "2", "1024", "", "", "", "", "", "0", "" },        // Fast
+                { "0", "0", "3", "1024", "", "", "", "near", "0", "0", "1" } }; // Least
 
         private void graphics() {
-            preset = new Opt("Picture", "", new String[] { "Full", "Light", "Fast", "Own" }, new String[] { "", "", "", "" },
+            preset = new Opt("Picture", "", new String[] { "Full", "Light", "Fast", "Least", "Own" }, new String[] { "", "", "", "", "" },
                     new String[] { "The game's whole picture.",
                             "Leaves out only what is a few pixels big far away.",
-                            "No motion blur, no depth of field, smaller shadow map, fewer tiny things far away.",
+                            "No motion blur, no depth of field, no heat haze, smaller shadow map, fewer tiny things far away.",
+                            "Also no glow, shadows only near you, coarser textures. The least work without a lower resolution.",
                             "Set by the rows below." });
             Opt blur = new Opt("Motion blur", "DES_MOTION_BLUR", new String[] { "On", "Off" }, new String[] { "", "0" },
                     new String[] { "As the game has it.", "A sharp picture while the camera turns, and less GPU work just then." });
             Opt dof = new Opt("Depth of field", "DES_DOF", new String[] { "On", "Off" }, new String[] { "", "0" },
                     new String[] { "What is far away is blurred, as the game has it.", "Far away is sharp too. A little less GPU work." });
-            Opt detail = new Opt("Far details", "DES_DETAIL", new String[] { "All", "Fewer", "Fewest" }, new String[] { "", "1", "2" },
+            Opt detail = new Opt("Far details", "DES_DETAIL", new String[] { "All", "Fewer", "Few", "Fewest" }, new String[] { "", "1", "2", "3" },
                     new String[] { "Everything is drawn.",
                             "Things under 4 pixels are left out, and their shadows.",
-                            "Things under 10 pixels are left out. May be seen when they appear." });
+                            "Things under 10 pixels are left out. May be seen when they appear.",
+                            "Things under 20 pixels are left out. Small things are seen to appear." });
+            Opt glow = new Opt("Glow", "DES_GLOW", new String[] { "On", "Off" }, new String[] { "", "0" },
+                    new String[] { "Light spreads around what is bright.", "No glow around fires and the sky. Changes the look; saves little." });
+            Opt haze = new Opt("Heat haze", "DES_HAZE", new String[] { "On", "Off" }, new String[] { "", "0" },
+                    new String[] { "The air over a fire shimmers.", "It does not. The world is then not copied twice a frame: less GPU work near fires." });
+            Opt shadows = new Opt("Shadows", "DES_SHADOWS", new String[] { "All", "Near", "Off" }, new String[] { "", "near", "off" },
+                    new String[] { "Shadows near and far.", "Only near you: far away everything is lit. About half the shadow work.", "No cast shadows at all. The largest saving here, and the plainest picture." });
+            Opt depth = new Opt("Shadow depth", "VK_SHADOW16", new String[] { "24 bit", "16 bit" }, new String[] { "", "1" },
+                    new String[] { "As the game has it.", "Half the memory traffic for shadows. Stripes on lit walls mean: go back to 24 bit." });
+            Opt tex = new Opt("Textures", "DES_TEX", new String[] { "Full", "Half", "Quarter" }, new String[] { "", "1", "2" },
+                    new String[] { "The game's own.", "Read at half size: less memory traffic, softer walls and clothes.", "At a quarter: plainly blurred." });
+            Opt shape = new Opt("Screen", "DES_SCREEN", new String[] { "16:9", "Whole screen" }, new String[] { "", "window" },
+                    new String[] { "The console's shape, with black bars at the sides.",
+                            "Edge to edge, under the camera hole too, and you see more at the sides. Nothing is stretched." });
+            Opt fsr = new Opt("Upscaling", "DES_FSR", new String[] { "Plain", "FSR 1.0" }, new String[] { "", "1" },
+                    new String[] { "The picture is enlarged to the screen by a plain filter.",
+                            "AMD's upscaler: cleaner edges, best with 540p or 720p. Costs some GPU time itself." });
             List<Opt> pic = new ArrayList<>();
-            pic.add(preset); pic.add(blur); pic.add(dof); pic.add(detail);
-            for (String k : new String[] { "DES_SHADOW_RES", "DES_SHADOW_SOFT", "PS3_AA", "PS3_SHARPEN", "PS3_ANISO" })
-                for (Opt o : opts) if (o.key.equals(k)) { pic.add(o); break; }
-            opts.removeAll(pic);
-            page = new Opt("Settings", "", new String[] { "Game", "Graphics" }, new String[] { "", "" },
-                    new String[] { "How the game runs.", "What is drawn, and what may be left out for more frames." });
-            first = new ArrayList<>(opts); second = pic;
-            all.add(page); all.addAll(first); all.addAll(second);
+            List<Opt> fx = new ArrayList<>();
+            pic.add(preset); take("DES_RES_SCALE", pic); pic.add(shape); pic.add(fsr);
+            take("PS3_AA", pic); take("PS3_SHARPEN", pic); take("PS3_ANISO", pic); pic.add(tex); pic.add(detail);
+            fx.add(shadows); take("DES_SHADOW_RES", fx); take("DES_SHADOW_SOFT", fx); fx.add(depth);
+            fx.add(blur); fx.add(dof); fx.add(glow); fx.add(haze);
+            page = new Opt("Settings", "", new String[] { "Game", "Picture", "Effects" }, new String[] { "", "", "" },
+                    new String[] { "How the game runs.", "Size, sharpness, and a choice for everything at once.", "Shadows, light and blur: what may be left out for more frames." });
+            first = new ArrayList<>(opts); second = pic; third = fx;
+            all.add(page); all.addAll(first); all.addAll(second); all.addAll(third);
             show(0);
         }
-        private List<Opt> first, second;
+        private List<Opt> first, second, third;
+
+        /** Moves the row of that setting to another page. */
+        private void take(String key, List<Opt> to) {
+            for (Opt o : opts) if (o.key.equals(key)) { to.add(o); opts.remove(o); return; }
+        }
 
         private void show(int which) {
             opts.clear();
             opts.add(page);
-            opts.addAll(which == 0 ? first : second);
+            opts.addAll(which == 0 ? first : which == 1 ? second : third);
         }
 
         private String get(String key) {

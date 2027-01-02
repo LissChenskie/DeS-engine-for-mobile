@@ -54,7 +54,7 @@ cmake -S "$DES_ROOT/project" -B "$DES_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Fast \
       -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
       -DCMAKE_SHARED_LINKER_FLAGS="$lflags" ${o2:+"$o2"} \
       -DDS_LIFT_OPT=$([ "${DES_LIFT_OPT:-1}" = 0 ] && echo OFF || echo ON) \
-      -DDS_LIFT_OPT_PASSES="${DES_LIFT_OPT_PASSES:-drain,mem,direct,so,cs,cr,noalias,vscr,vbyte,neon,nan,tail,regs}" \
+      -DDS_LIFT_OPT_PASSES="${DES_LIFT_OPT_PASSES:-drain,mem,direct,so,cs,cr,noalias,vscr,vbyte,neon,nan,tail,regs,stack,fixed}" \
       -DDS_AVX2=OFF -DDS_BOOT_HARNESS=ON -DPS3RECOMP_BUILD_TESTS=OFF \
       -DPS3RECOMP_FFMPEG_RUNTIME=OFF -DPS3RECOMP_RSX_VULKAN=ON \
       -DPS3RECOMP_DIR="$DES_ROOT/deps/ps3recomp" -DRECOMP_DIR="$DES_ROOT/port/recompiled" \

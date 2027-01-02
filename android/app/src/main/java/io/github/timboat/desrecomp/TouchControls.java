@@ -23,11 +23,44 @@ import java.util.Locale;
  * nativeTouchPad (android_main.cpp -> cellPad.c's ps3_pad_touch_set), merged with a real controller or keyboard.
  * Hidden while a game controller is connected.
  *
+ * The game's own menus take the finger: a tap on an item chooses it, a drag up or down scrolls. With the Start menu and
+ * what it opens one can still walk, so the controls stay, and an item under a finger comes before a button there. In
+ * the other menus whose items can be tapped only back (circle) and the tabs (L1, R1) are left on the screen.
+ *
  * The small "EDIT" button at the top opens the layout editor: drag a button to move it, the edge handles set the stick's
  * zone, the bar at the top sizes the chosen control, sets the opacity and camera speed, and resets, cancels or saves.
  */
 public class TouchControls extends View implements InputManager.InputDeviceListener {
     static native void nativeTouchPad(int buttons, int sticks);
+    /** what: 0 the menu's state (1 open, 2 one can walk, 4 items can be tapped), 1 a tap, 2 x notches of scrolling, 3 an item there? */
+    static native int nativeMenu(int what, float x, float y, int w, int h);
+
+    private int menu(int what, float x, float y) {
+        try { return nativeMenu(what, x, y, getWidth(), getHeight()); } catch (UnsatisfiedLinkError e) { return 0; }
+    }
+
+    private boolean menuOpen, bare;      // bare: a menu is all there is, the controls are put away
+    private int menuPointer = -1, bareVotes;
+    private float menuX, menuY, menuFrom;
+    private boolean menuMoved;
+    private final Runnable watch = new Runnable() {
+        @Override public void run() {
+            final int s = menu(0, 0, 0);
+            menuOpen = (s & 1) != 0;
+            final boolean want = (s & 7) == 5;
+            // a menu that opens or closes is without a state for some steps: only what stays is followed
+            bareVotes = want == bare ? 0 : bareVotes + 1;
+            if (bareVotes >= 3 && !editing) {
+                bare = want; bareVotes = 0;
+                letGoOfAll(); send(); invalidate();
+            }
+            ui.postDelayed(this, 80);
+        }
+    };
+    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); ui.removeCallbacks(watch); ui.post(watch); }
+    @Override protected void onDetachedFromWindow() { ui.removeCallbacks(watch); super.onDetachedFromWindow(); }
+
+    private boolean shown(Btn b) { return editing || !bare || b.mask == CIRCLE || b.mask == L1 || b.mask == R1; }
 
     // CELL_PAD_CTRL_* (libs/input/cellPad.h)
     static final int SELECT = 1, L3 = 1 << 1, R3 = 1 << 2, START = 1 << 3, UP = 1 << 4, RIGHT = 1 << 5,
@@ -190,6 +223,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         Btn best = null;
         float bestD = Float.MAX_VALUE;
         for (Btn b : btns) {
+            if (!shown(b)) continue;
             if (x < b.r.left - slack || x > b.r.right + slack || y < b.r.top - slack || y > b.r.bottom + slack) continue;
             final float d = (float) Math.hypot(x - b.r.centerX(), y - b.r.centerY()) / b.r.width();
             if (d < bestD) { bestD = d; best = b; }
@@ -208,7 +242,12 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             case MotionEvent.ACTION_POINTER_DOWN: {
                 final int id = e.getPointerId(idx);
                 final float x = e.getX(idx), y = e.getY(idx);
-                if (gear.contains(x, y)) { gearDown = true; break; }
+                if (!bare && gear.contains(x, y)) { gearDown = true; break; }
+                if (menuOpen && menuPointer < 0 && (menu(3, x, y) != 0 || (bare && hit(x, y) == null))) {
+                    menuPointer = id; menuX = x; menuY = menuFrom = y; menuMoved = false;
+                    break;
+                }
+                if (bare && hit(x, y) == null) break;
                 final Btn b = hit(x, y);
                 if (b != null && b.pointer < 0) {
                     b.pointer = id;
@@ -223,6 +262,11 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             case MotionEvent.ACTION_MOVE:
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     final int id = e.getPointerId(i);
+                    if (menuPointer == id) {
+                        if (Math.hypot(e.getX(i) - menuX, e.getY(i) - menuY) > 0.35f * u) menuMoved = true;
+                        final int rows = (int) ((e.getY(i) - menuFrom) / (0.55f * u));      // the finger up: further down the list
+                        if (menuMoved && rows != 0) { menu(2, rows, 0); menuFrom += rows * 0.55f * u; }
+                    }
                     if (ls.pointer == id) ls.drag(e.getX(i), e.getY(i), stickR(), runOn, now());
                     if (camPointer == id) camMove(e.getX(i), e.getY(i), e.getEventTime());
                 }
@@ -232,6 +276,10 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
                 final int id = e.getPointerId(idx);
                 if (gearDown && gear.contains(e.getX(idx), e.getY(idx))) { gearDown = false; openEditor(); return true; }
                 gearDown = false;
+                if (menuPointer == id) {
+                    if (!menuMoved) menu(1, menuX, menuY);
+                    menuPointer = -1;
+                }
                 for (Btn b : btns) if (b.pointer == id) b.pointer = -1;
                 if (ls.pointer == id) ls.release(now());
                 if (camPointer == id) camStop();
@@ -279,6 +327,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         for (Btn b : btns) b.pointer = -1;
         ls.cancel();
         camStop();
+        menuPointer = -1;
         gearDown = false;
     }
 
@@ -392,6 +441,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             c.drawCircle(zoneW / 2f * getWidth(), zoneTop * getHeight(), 0.25f * u, fill);
         }
         for (Btn b : btns) {
+            if (!shown(b)) continue;
             final boolean on = b.pointer >= 0 || (b.mask == CIRCLE && ls.running);
             fill.setColor(white(on ? 0x80 : 0x20));
             line.setColor(editing && chosen == b ? LINE : white(on ? 0xC0 : 0x58));
@@ -399,6 +449,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
             else { final float rr = 0.2f * u; c.drawRoundRect(b.r, rr, rr, fill); c.drawRoundRect(b.r, rr, rr, line); }
             label(c, b.label, b.r, Math.min(0.42f * u, b.r.height() * 0.4f), white(on ? 255 : 170));
         }
+        if (bare && !editing) return;
         drawStick(c);
         if (!editing) {
             line.setColor(white(0x40));

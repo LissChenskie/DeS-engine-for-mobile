@@ -316,8 +316,15 @@ row; touch works on every choice.
 | Anti-aliasing | Off, FXAA, SMAA | `PS3_AA` |
 | Sharpen | Off, Light, Strong | `PS3_SHARPEN` 0.3 / 0.6 |
 | Texture filtering | Game's, 4x, 16x | `PS3_ANISO` |
-| Resolution | 720p, 540p, 480p, 360p | `DES_RES_SCALE` |
-| Screen | 120 Hz, System | `DES_DISPLAY_HZ=0` for System |
+| Resolution | 1080p, 900p, 720p, 540p, 480p, 360p | `DES_RES_SCALE` |
+| Screen | 16:9, Whole screen | `DES_SCREEN=window`: the picture fills the phone's screen, cutout included, and shows more to the sides; menus stay in the middle 16:9 |
+| Upscaling | Plain, FSR 1.0 | `DES_FSR=1`: AMD's edge-adaptive enlargement, for resolutions below the screen's; costs video-chip time |
+| Screen rate | 120 Hz, System | `DES_DISPLAY_HZ=0` for System |
+| Motion blur, Depth of field, Glow, Heat haze | On, Off | `DES_MOTION_BLUR=0`, `DES_DOF=0`, `DES_GLOW=0`, `DES_HAZE=0` |
+| Far details | All, Fewer, Few, Fewest | `DES_DETAIL` 1 / 2 / 3: meshes of a few pixels are left out |
+| Shadows | All, Near, Off | `DES_SHADOWS` near / off |
+| Shadow size, Shadow blur, Shadow depth | | `DES_SHADOW_RES`, `DES_SHADOW_SOFT`, `VK_SHADOW16` |
+| Textures | Full, Half, Quarter | `DES_TEX` 1 / 2 |
 | FPS counter | On, Off | `DES_SHOW_FPS=0`: none |
 | Video driver | Phone's, A51, soulexit, JimVulkan | `DES_VK_DRIVER`: an open PanVK driver for this app alone, no root (`android/drivers/README.md`) |
 | New engine | On, Off | `DES_ENGINE2=0`: the old drawing path (docs/ENGINE2.md) |
@@ -332,6 +339,12 @@ which rows a des.ini on the device overrides. The game cannot be started twice i
 side stays loaded), so while it runs the app's icon goes straight back to it: to change a choice, close the game
 from the recent-apps list and open it again. `adb shell am start -n io.github.timboat.desrecomp/.DeSActivity`
 starts the game without the screen, with the choices last saved.
+
+The full picture is the default; the rows that cut something, and the presets Light, Fast and Least that set several of them, are
+choices.
+
+In the game's menus a finger on an entry chooses it, a finger drawn up or down scrolls. The buttons are hidden meanwhile, except
+where the character can walk with the menu open.
 
 Not on it: the colour
 grades and film effects of the desktop launchers (they work when set in des.ini: `PS3_VIBRANCE`, `PS3_LUT_PRESET`,

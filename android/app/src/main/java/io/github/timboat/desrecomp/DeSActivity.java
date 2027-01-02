@@ -55,6 +55,7 @@ public class DeSActivity extends SDLActivity {
         catch (ErrnoException e) { Log.e("DeS", "DES_GAME_DIR", e); }
         Drivers.prepare(this, getExternalFilesDir(null));   // the launcher's "Video driver"
         super.onCreate(savedInstanceState);
+        fillScreen();
         // A game: the screen stays on while it is in front (no lock in the middle of a fight or a test run).
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (mLayout != null && !mBrokenLibraries)
@@ -67,6 +68,21 @@ public class DeSActivity extends SDLActivity {
     }
 
     private TouchControls mTouch;
+
+    /** The launcher's "Screen: Whole": the window reaches under the camera hole too, and the engine draws a picture of
+     *  the window's shape (DES_SCREEN=window). */
+    private void fillScreen() {
+        if (android.os.Build.VERSION.SDK_INT < 28) return;
+        String v = null;
+        for (String name : new String[] { "launcher.ini", "des.ini" }) {
+            String s = LauncherActivity.readIni(new File(getExternalFilesDir(null), name)).get("DES_SCREEN");
+            if (s != null) v = s;
+        }
+        if (!"window".equals(v)) return;
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        getWindow().setAttributes(lp);
+    }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {

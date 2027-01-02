@@ -245,7 +245,20 @@ static void fader(uint8_t* f, uint8_t* out, unsigned n)
     put_reals(out, s, n);
 }
 
-static inline int loud(v4 v) { uint64_t t[2]; memcpy(t, &v, 16); return ((t[0] | t[1]) & 0x7FFFFFFF7FFFFFFFull) != 0; }
+/* A voice added to a mix, whose four channels lie one after another. A channel it is not heard in stays as it is: 0 times a
+ * finite sample adds nothing. */
+static inline void add(float mix[4][MOST], const uint8_t* volumes, const float* restrict s, unsigned n)
+{
+    for (unsigned c = 0; c < 4; c++) {
+        const float by = real(volumes + 4 * c);
+        float* restrict const m = mix[c];
+        if (by != 0.0f) for (unsigned k = 0; k < n; k++) m[k] += by * s[k];
+    }
+}
+static inline void put_mix(uint8_t* to, float mix[4][MOST], unsigned n)
+{
+    for (unsigned k = 0; k < n; k++) { const v4 v = { mix[0][k], mix[1][k], mix[2][k], mix[3][k] }; put4(to + 16 * k, v); }
+}
 
 int ds2_sound_group(const uint8_t* mem, uint8_t* store, uint32_t group, uint32_t count)
 {
@@ -256,8 +269,8 @@ int ds2_sound_group(const uint8_t* mem, uint8_t* store, uint32_t group, uint32_t
     uint8_t* const g = store + group;
     fader(g + 13200, g + 21440, count);
     fader(g + 13220, g + 21696, count);
-    v4 near[MOST], far[MOST];
-    memset(near, 0, 16 * count); memset(far, 0, 16 * count);
+    float near[4][MOST] __attribute__((aligned(16))), far[4][MOST] __attribute__((aligned(16)));
+    memset(near, 0, sizeof near); memset(far, 0, sizeof far);
     for (unsigned i = 0; i < 32; i++) {
         uint8_t *const v = g + 5136 + 208 * i, *const e = g + 11792 + 40 * i, *const o = g + 13248 + 256 * i;
         if (word(e + 32) == 2) {                            /* key on */
@@ -273,11 +286,9 @@ int ds2_sound_group(const uint8_t* mem, uint8_t* store, uint32_t group, uint32_t
         if (!word(e + 32)) v[199] = 0;
         put_reals(o, s, count);
         if (!sounds) continue;
-        const v4 a = get4(g + 2048 + 16 * i), b = get4(g + 2560 + 16 * i);
-        /* a mix the voice is not heard in stays as it is: 0 times a finite sample adds nothing */
-        if (loud(a)) for (unsigned k = 0; k < count; k++) near[k] += a * s[k];
-        if (loud(b)) for (unsigned k = 0; k < count; k++) far[k] += b * s[k];
+        add(near, g + 2048 + 16 * i, s, count);
+        add(far, g + 2560 + 16 * i, s, count);
     }
-    for (unsigned k = 0; k < count; k++) { put4(g + 3072 + 16 * k, near[k]); put4(g + 4096 + 16 * k, far[k]); }
+    put_mix(g + 3072, near, count); put_mix(g + 4096, far, count);
     return 1;
 }

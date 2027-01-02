@@ -44,6 +44,7 @@
 #include <string>
 
 int ds_boot_main(int argc, char** argv);
+extern "C" void des_screen_init(void);                  // des_screen.c
 extern "C" int vk_android_in_background(void);          // rsx_vulkan_backend.c
 extern "C" unsigned ppu_boot_frames_presented(void);   // boot_main.cpp: frames shown at a guest flip
 extern "C" void ps3_pad_touch_set(uint32_t buttons, uint32_t sticks);   // cellPad.c: port 0's touch source
@@ -55,6 +56,13 @@ extern "C" __attribute__((visibility("default"))) JNIEXPORT jlong JNICALL
 Java_io_github_timboat_desrecomp_FpsView_frames(JNIEnv*, jclass) {
     const char* e = getenv("DES_SHOW_FPS");
     return e && *e == '0' ? -1 : (jlong)ppu_boot_frames_presented();
+}
+
+// A finger in the game's menus: cellPad.c, ps3_pad_touch_menu
+extern "C" int ps3_pad_touch_menu(int what, float x, float y, int w, int h);
+extern "C" __attribute__((visibility("default"))) JNIEXPORT jint JNICALL
+Java_io_github_timboat_desrecomp_TouchControls_nativeMenu(JNIEnv*, jclass, jint what, jfloat x, jfloat y, jint w, jint h) {
+    return ps3_pad_touch_menu(what, x, y, w, h);
 }
 
 extern "C" __attribute__((visibility("default"))) JNIEXPORT void JNICALL
@@ -508,6 +516,8 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     // The SPU command dispatcher (NOTES fixes 145, 150).
     def("DES_DISPQ_BATCH", "1");
     def("SPU_DISPQ_WAIT", "1");
+    // It sleeps about 14 times a frame, and turned 200 us on a fast core before each sleep.
+    def("SPU_DISPQ_SPIN_US", "30");
     // The cheap report lines (play.sh).
     def("AUDIO_RATE", "1");
     def("DES_STEP_STATS", "1");
@@ -521,7 +531,9 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int, char**) {
     def("DES_FPS", "30");
     def("DES_SKIP_INTRO", "1");
     def("PS3_VERBOSE", "0");
+    def("DES_SCREEN_FOV", "horplus");     // DES_SCREEN=window: a wide picture shows more at the sides, nothing cut off above
     clear_unset_markers();
+    des_screen_init();
     // DES_FPS: 30 (the console's), 60 (the 60 fps patch), unlimited, or a whole number 31-240 -- as PLAY.bat's
     // custom rate: vblanks at twice the rate, the game's clock scaled to match (at most
     // 200 %), DES_MAX_FPS above 60. For 60 and a custom rate the window also tells Android its frame rate

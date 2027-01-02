@@ -53,6 +53,12 @@ Passes (all on by default; --passes a,b,c picks):
          ever clear it -- so DRAIN_TRAMPOLINE becomes nothing in those builds. The runtime's own drain loops (thread
          entry, ps3_indirect_call, ppu_drain_slow) stay. Needs the drain pass.
 
+  stack  a store at a fixed offset from the stack pointer (two thirds of all stores) goes without the page-class test. The
+         test is there for lines an SPU has reserved: a PUTLLC must not write its old copy of a neighbouring word back
+         over such a store, so on stack pages it writes only the words it changed (spu_channels.c). Needs mem.
+  fixed  (Android) the guest's 4 GB lie at one address, VM_FIXED: a constant in the code instead of a load of vm_base
+         in each function and a register to keep it. project/main.cpp maps them there, and stops if it cannot. Needs mem.
+
 usage: lift_opt.py <src_dir> <dst_dir> [--passes drain,mem,direct,so,cs,cr,noalias,vscr,vbyte,neon,nan,tail] [-j N]
 """
 import argparse
@@ -66,12 +72,13 @@ from multiprocessing import Pool
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lift_regs  # noqa: E402
 
-ALL_PASSES = ('drain', 'mem', 'direct', 'so', 'cs', 'cr', 'noalias', 'vscr', 'vbyte', 'neon', 'nan', 'tail', 'regs')
+ALL_PASSES = ('drain', 'mem', 'direct', 'so', 'cs', 'cr', 'noalias', 'vscr', 'vbyte', 'neon', 'nan', 'tail', 'regs', 'stack', 'fixed')
 
 # ---------------------------------------------------------------------------------------------
 # ppu_recomp.h: the memory model
 # ---------------------------------------------------------------------------------------------
 
+VM_FIXED = 0x1000000000      # 64 GB: free in the 39-bit address space of an Android process
 MEM_START = 'typedef struct ppu_mm {'
 MEM_END = '/* Outside a lifted function: a fresh copy per access. */'
 
@@ -93,7 +100,7 @@ typedef struct ppu_mm { uint8_t* vb; } ppu_mm;
 static inline ppu_mm ppu_mm_take(void)
 {
     ppu_mm m;
-    m.vb = vm_base;
+    m.vb = PPU_VB;
     return m;
 }
 static inline int vm_mm_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
@@ -180,7 +187,7 @@ static inline void vm_write32x4(uint64_t a, uint32_t w0, uint32_t w4, uint32_t w
 {
     const uint32_t ea = (uint32_t)a;
     if (__builtin_expect(!(ea & 15u) && !(ppu_pgcls[ea >> 12] & 2u), 1)) {
-        uint32_t* const p = (uint32_t*)(vm_base + ea);
+        uint32_t* const p = (uint32_t*)(PPU_VB + ea);
         __atomic_store_n(p, __builtin_bswap32(w0), __ATOMIC_RELAXED);
         __atomic_store_n(p + 1, __builtin_bswap32(w4), __ATOMIC_RELAXED);
         __atomic_store_n(p + 2, __builtin_bswap32(w8), __ATOMIC_RELAXED);
@@ -206,12 +213,30 @@ static inline __attribute__((always_inline)) void vm_raw_st16_mm(const ppu_mm* m
 '''
 
 
-def opt_header(text, direct=False):
+STACK_FNS = '''/* lift_opt.py stack: the caller's own stack frame, no test. */
+static inline void vm_write8_sp_mm(const ppu_mm* m, uint64_t a, uint8_t v) { __atomic_store_n(m->vb + (uint32_t)a, v, __ATOMIC_RELAXED); }
+static inline void vm_write16_sp_mm(const ppu_mm* m, uint64_t a, uint16_t v) { __atomic_store_n((uint16_t*)(m->vb + (uint32_t)a), __builtin_bswap16(v), __ATOMIC_RELAXED); }
+static inline void vm_write32_sp_mm(const ppu_mm* m, uint64_t a, uint32_t v) { __atomic_store_n((uint32_t*)(m->vb + (uint32_t)a), __builtin_bswap32(v), __ATOMIC_RELAXED); }
+static inline void vm_write64_sp_mm(const ppu_mm* m, uint64_t a, uint64_t v) { __atomic_store_n((uint64_t*)(m->vb + (uint32_t)a), __builtin_bswap64(v), __ATOMIC_RELAXED); }
+'''
+STACK_MACROS = ''.join('#define vm_write%d_sp(a, v) vm_write%d_sp_mm(&_mm, a, v)\n' % (n, n) for n in (8, 16, 32, 64))
+STACK_RE = re.compile(r'\bvm_write(8|16|32|64)\((?=ctx->gpr\[1\] \+ )')
+
+
+def opt_stack(text):
+    k = text.find(RAW_MACROS)
+    if k < 0:
+        return text                  # no memory macros in this chunk: nothing to rename
+    k += len(RAW_MACROS)
+    return text[:k] + STACK_MACROS + STACK_RE.sub(r'vm_write\1_sp(', text[k:])
+
+
+def opt_header(text, direct=False, fixed=False):
     a = text.find(MEM_START)
     b = text.find(MEM_END)
     if a < 0 or b < 0 or b < a:
         raise SystemExit('lift_opt: ppu_recomp.h has no ppu_mm block to replace (lifter output changed?)')
-    return text[:a] + ('#define PPU_VM_DIRECT %d\n' % direct) + MEM_V2 + text[b:]
+    return text[:a] + ('#define PPU_VM_DIRECT %d\n' % direct) + ('#define PPU_VB ((uint8_t*)0x%XULL)\n' % VM_FIXED if fixed else '#define PPU_VB vm_base\n') + MEM_V2 + STACK_FNS + text[b:]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1256,7 +1281,7 @@ def do_file(args):
     name = os.path.basename(src)
     if name == 'ppu_recomp.h':
         if 'mem' in passes:
-            text = opt_header(text, 'direct' in passes)
+            text = opt_header(text, 'direct' in passes, 'fixed' in passes)
         if 'regs' in passes:
             i = text.rindex('#endif')
             text = text[:i] + lift_regs.KEEP + text[i:]
@@ -1266,6 +1291,8 @@ def do_file(args):
             left = tail_writes(text)
         if 'regs' in passes:         # works on all chunks at once: main() writes them
             return name, text, left
+        if 'stack' in passes:
+            text = opt_stack(text)
     return name, write_if_changed(os.path.join(dst, name), text.encode('utf-8', errors='surrogateescape')), left
 
 
@@ -1298,6 +1325,10 @@ def main():
         sys.exit('lift_opt: unknown pass %s' % ','.join(sorted(bad)))
     if 'tail' in passes and 'drain' not in passes:
         sys.exit('lift_opt: the tail pass needs the drain pass')
+    if 'fixed' in passes and 'drain' not in passes:
+        sys.exit('lift_opt: the fixed pass needs the drain pass')
+    if passes & {'stack', 'fixed'} and 'mem' not in passes:
+        sys.exit('lift_opt: the stack and fixed passes need the mem pass')
     os.makedirs(a.dst, exist_ok=True)
     files = sorted(glob.glob(os.path.join(a.src, '*')))
     files = [f for f in files if os.path.isfile(f)]
@@ -1344,9 +1375,13 @@ def main():
         chk = os.environ.get('LIFT_CHECK')
         chk = open(chk).read().split() if chk else ()
         for n, t in lift_regs.run(whole, checks=chk)[0].items():
+            if 'stack' in passes and is_chunk(n):
+                t = opt_stack(t)
             changed += bool(write_if_changed(os.path.join(a.dst, n), t.encode('utf-8', errors='surrogateescape')))
     if 'drain' in passes:
-        write_if_changed(os.path.join(a.dst, 'ppu_opt_rt.cpp'), DRAIN_RT.encode())
+        write_if_changed(os.path.join(a.dst, 'ppu_opt_rt.cpp'),
+                         (DRAIN_RT + ('extern "C" { extern const unsigned long long ppu_vm_fixed; const unsigned long long ppu_vm_fixed = 0x%XULL; }\n' % VM_FIXED
+                                      if 'fixed' in passes else '')).encode())
     if 'tail' in passes:
         if left:
             print('lift_opt: tail: DRAIN_TRAMPOLINE kept, g_trampoline_fn is still written in %s'

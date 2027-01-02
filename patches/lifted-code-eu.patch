@@ -3745,7 +3745,15 @@ diff -ruN a/recompiled/ppu_recomp_085.cpp b/recompiled/ppu_recomp_085.cpp
 diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
 --- a/recompiled/ppu_recomp_086.cpp
 +++ b/recompiled/ppu_recomp_086.cpp
-@@ -220,6 +220,493 @@
+@@ -3,6 +3,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <math.h>
++#include <time.h>
+ 
+ /* Float->int conversion per Book I 4.6.7: SATURATE out-of-range (positive
+  * overflow => max, negative => min, NaN => min) and honor the rounding mode
+@@ -220,6 +221,527 @@
  
  #include "ppu_vmx.h"   /* exact VMX semantics (runtime/ppu/ppu_vmx.h) */
  
@@ -3969,6 +3977,39 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
 +    }
 +    return hit;
 +}
++/* Is there any menu item at this place (menu units)? For a finger (cellPad.c): asked from another thread, a look at the
++ * last complete table, whose entries are plain numbers. */
++extern "C" int des_pt_over(float x, float y)
++{
++    const int t = des_pt_fill ^ 1, n = des_pt_n[t];
++    for (int i = 0; i < n && i < 512; i++) {
++        const des_pt_ent* e = &des_pt_tab[t][i];
++        if (x >= e->l && x < e->r && y >= e->t && y < e->b) return 1;
++    }
++    return 0;
++}
++/* The tab of the Start menu's bar at this place, or -1, and the one that is open. The bar is drawn on while a page of it is
++ * open, but the page has the input then: a finger on another tab is turned into L2 / R2 (cellPad.c). */
++static uint32_t des_pt_bar_vt;
++static uint64_t des_pt_bar_ms;                 /* when the bar last had the input */
++static uint64_t des_pt_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u; }
++static int des_pt_find_vt_at(uint32_t vt, float x, float y, int* row, int* col)
++{
++    const int t = des_pt_fill ^ 1, n = des_pt_n[t];
++    for (int i = 0; i < n && i < 512; i++) {
++        const des_pt_ent* e = &des_pt_tab[t][i];
++        if (e->vt == vt && e->kind == DES_PK_CURSOR && x >= e->l && x < e->r && y >= e->t && y < e->b) { *row = e->row; *col = e->col; return 1; }
++    }
++    return 0;
++}
++extern "C" int des_pt_tab_at(float x, float y, int* now)
++{
++    const uint32_t mm = vm_read32(0x01B4B394);
++    int row = 0, col = 0;
++    if (!mm || !des_pt_bar_vt || des_pt_ms() - des_pt_bar_ms < 250u || !des_pt_find_vt_at(des_pt_bar_vt, x, y, &row, &col) || row != 0 || col > 4) return -1;
++    *now = (int)vm_read32(mm + 0x14 + 0x4B * 4);
++    return *now < 0 || *now > 4 ? -1 : col;
++}
 +static int des_pt_find_vt(uint32_t vt, unsigned kinds, int* row, int* col)
 +{
 +    float x, y;
@@ -4030,6 +4071,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
 +    static unsigned done_seq = 0xFFFFFFFFu;
 +    const uint32_t mm = vm_read32(0x01B4B394);
 +    if (!des_pt_point() || !mm) return;
++    des_pt_bar_vt = vm_read32(self); des_pt_bar_ms = des_pt_ms();
 +    const int cur = (int)vm_read32(mm + 0x14 + 0x4B * 4);
 +    { int r0, c0; const int over = des_pt_find(self, DES_PK(DES_PK_CURSOR), &r0, &c0) && r0 == 0 && c0 <= 4;
 +      des_pt_hit_pending = over ? (c0 == cur ? 1 : 2) : 0; }
@@ -4239,7 +4281,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
  /* VM base pointer (defined by game project) */
  extern "C" uint8_t* vm_base;
  
-@@ -242,12 +729,14 @@
+@@ -242,12 +764,14 @@
  
  /* Drain pending trampolines after any call that might set g_trampoline_fn.
   * Converts cross-fragment fallthrough chains into iterative loops. */
@@ -4254,7 +4296,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
-@@ -36544,6 +37033,8 @@
+@@ -36544,6 +37068,8 @@
  
  void func_00F57490(ppu_context* ctx) {
      PPU_MM_SNAP
@@ -4263,7 +4305,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          uint64_t _cs_30 = ctx->gpr[30];
          uint64_t _cs_31 = ctx->gpr[31];
          vm_write64(ctx->gpr[1] + -0xA0, ctx->gpr[1]); ctx->gpr[1] += -0xA0;
-@@ -36560,6 +37051,7 @@
+@@ -36560,6 +37086,7 @@
          ctx->gpr[0] = (int64_t)(int32_t)(0);
  loc_00F574BC:
          ctx->gpr[3] = (int64_t)(int32_t)ctx->gpr[0];
@@ -4271,7 +4313,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          ctx->gpr[0] = vm_read64(ctx->gpr[1] + 0xB0);
          ctx->gpr[30] = _cs_30;
          ctx->gpr[31] = _cs_31;
-@@ -36615,6 +37107,7 @@
+@@ -36615,6 +37142,7 @@
          ctx->gpr[0] = ctx->gpr[9] - ctx->gpr[0];
          ctx->gpr[0] = ppc_rlw64(ctx->gpr[0], 1, 31, 31, 0, 0);
          ctx->gpr[3] = (int64_t)(int32_t)ctx->gpr[0];
@@ -4279,7 +4321,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          ctx->gpr[0] = vm_read64(ctx->gpr[1] + 0xB0);
          ctx->gpr[1] = ctx->gpr[1] + (int64_t)(0xA0);
          ctx->lr = ctx->gpr[0];
-@@ -47663,6 +48156,7 @@
+@@ -47663,6 +48191,7 @@
          vm_write64(ctx->gpr[1] + 0x28, ctx->gpr[2]);
          ctx->ctr = ctx->gpr[0];
          ctx->gpr[2] = vm_read32(ctx->gpr[11] + 0x4);
@@ -4287,7 +4329,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          ctx->lr = 0x00F611CC; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx);
          ctx->gpr[2] = vm_read64(ctx->gpr[1] + 0x28);
  loc_00F611D0:
-@@ -47732,6 +48226,7 @@
+@@ -47732,6 +48261,7 @@
          vm_write64(ctx->gpr[1] + 0x28, ctx->gpr[2]);
          ctx->ctr = ctx->gpr[0];
          ctx->gpr[2] = vm_read32(ctx->gpr[9] + 0x4);
@@ -4295,7 +4337,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          ctx->lr = 0x00F612D4; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx);
          ctx->gpr[2] = vm_read64(ctx->gpr[1] + 0x28);
          ctx->gpr[3] = ctx->gpr[29] | ctx->gpr[29];
-@@ -48606,6 +49101,7 @@
+@@ -48606,6 +49136,7 @@
          vm_write64(ctx->gpr[1] + 0x28, ctx->gpr[2]);
          ctx->ctr = ctx->gpr[0];
          ctx->gpr[2] = vm_read32(ctx->gpr[11] + 0x4);
@@ -4303,7 +4345,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          ctx->lr = 0x00F61FC4; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx);
          ctx->gpr[2] = vm_read64(ctx->gpr[1] + 0x28);
  loc_00F61FC8:
-@@ -49000,6 +49496,7 @@
+@@ -49000,6 +49531,7 @@
          vm_write64(ctx->gpr[1] + 0x28, ctx->gpr[2]);
          ctx->ctr = ctx->gpr[0];
          ctx->gpr[2] = vm_read32(ctx->gpr[9] + 0x4);
