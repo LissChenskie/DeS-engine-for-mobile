@@ -21,3 +21,8 @@ backend removes it after 120 frames, and a start that finds the mark goes back t
 
 Tried and left out: https://github.com/zenithblue-oss/panvk-kbase-android 27.0.0. It starts without an error, but in the level
 the A51 shows a black screen at 6 fps.
+
+The launcher's Drivers page (`DriverStore.java`) adds to these: it asks GitHub's list of releases of the projects that fit the
+phone's video chip, downloads a package over https, compares its SHA-256 with the one GitHub gives, and unpacks only the
+libraries. It also takes a file of the player's own. Turnip for Adreno is in the list too, but nobody has tried it here.
+A downloaded driver with the id of one in the APK is used instead of it until it is deleted.

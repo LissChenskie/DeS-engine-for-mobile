@@ -58,15 +58,18 @@ public class LauncherActivity extends Activity {
             setup = new SetupScreen(this);
             setContentView(setup);
             setup.requestFocus();
-        } else setContentView(new Screen(this));
+        } else setContentView(screen = new Screen(this));
         hideBars();
     }
 
     private SetupScreen setup;
+    private Screen screen;
+    private static final int PICK_DRIVER = 71;
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_DRIVER && screen != null && result == RESULT_OK && data != null && data.getData() != null) screen.driverFile(data.getData());
         if (request == SetupScreen.PICK && setup != null)
             setup.picked(result == RESULT_OK && data != null ? data.getData() : null);
     }
@@ -102,6 +105,7 @@ public class LauncherActivity extends Activity {
         final String[] labels, values, hints;
         final boolean[] off;          // a choice that cannot be taken now (boss rush without its files)
         int sel;
+        String driver;                // a row of the Drivers page: its buttons do something, they are not a setting
         final RectF[] chip;
         Opt(String title, String key, String[] labels, String[] values, String[] hints) {
             this.title = title; this.key = key; this.labels = labels; this.values = values; this.hints = hints;
@@ -237,19 +241,6 @@ public class LauncherActivity extends Activity {
             opts.add(new Opt("FPS counter", "DES_SHOW_FPS",
                     new String[] { "On", "Off" }, new String[] { "1", "0" },
                     new String[] { "Frames a second in the top left corner.", "No counter." }));
-            List<String> drv = Drivers.available(ctx);
-            if (!drv.isEmpty()) {
-                String[] l = new String[drv.size() + 1], v = new String[l.length], h = new String[l.length];
-                l[0] = "Phone's"; v[0] = "";
-                h[0] = "The driver the phone came with.";
-                for (int i = 1; i < l.length; i++) {
-                    v[i] = drv.get(i - 1);
-                    l[i] = Drivers.name(v[i]).replace("PanVK ", "");
-                    h[i] = Drivers.name(v[i]) + ", an open test driver, no root. The picture may be wrong and the phone may hang;"
-                            + " if no picture comes, the next start uses the phone's driver.";
-                }
-                opts.add(new Opt("Video driver", Drivers.KEY, l, v, h));
-            }
             battery = new Opt("Battery saving", "",
                     new String[] { "On", "Off for the game" }, new String[] { "", "" },
                     new String[] { "The phone may put the game to sleep while it is not on the screen.",
@@ -280,14 +271,17 @@ public class LauncherActivity extends Activity {
                 if (v == null) continue;
                 for (int i = 0; i < o.values.length; i++) if (o.values[i].equals(v) && !o.off[i]) o.sel = i;
             }
+            String chosen = ini.get(Drivers.KEY);
+            driver = chosen != null && Drivers.has(ctx, chosen) ? chosen : "";
             driverFailed = Drivers.failed(ctx);
             if (driverFailed != null) {      // back to the phone's driver, until it is chosen again
-                for (Opt o : all) if (o.key.equals(Drivers.KEY)) o.sel = 0;
+                driver = "";
                 save();
                 Drivers.clearFailed(ctx);
             }
             Map<String, String> des = readIni(new File(dir, "des.ini"));
             for (Opt o : all) if (des.containsKey(o.key)) overridden.add(o.title);
+            if (des.containsKey(Drivers.KEY)) overridden.add("Video driver");
             fsrNow();
             presetNow();
 
@@ -306,6 +300,7 @@ public class LauncherActivity extends Activity {
             try (FileWriter w = new FileWriter(new File(dir, "launcher.ini"))) {
                 w.write("# Written by the app's first screen. des.ini beside it overrides these lines.\n");
                 for (Opt o : all) if (!o.key.isEmpty() && !o.values[o.sel].isEmpty()) w.write(o.key + "=" + o.values[o.sel] + "\n");
+                if (!driver.isEmpty()) w.write(Drivers.KEY + "=" + driver + "\n");
             } catch (Exception e) { /* the game then starts with its defaults */ }
         }
 
@@ -318,7 +313,13 @@ public class LauncherActivity extends Activity {
                 return;
             }
             if (o == background) { if (i != o.sel) Background.appPage(LauncherActivity.this); return; }
-            if (o == page) { o.sel = i; show(i); focus = 0; invalidate(); return; }
+            if (o == page) {
+                o.sel = i;
+                if (i == 3) { driverRows(); if (!looked) lookForDrivers(); }
+                show(i); focus = 0; invalidate();
+                return;
+            }
+            if (o.driver != null) { o.sel = i; driverChip(o, i); return; }
             if (o == preset) {
                 if (i >= PRESETS.length) return;               // "Own" is what the rows below make
                 for (int k = 0; k < PRESET_KEYS.length; k++) set(PRESET_KEYS[k], PRESETS[i][k]);
@@ -371,29 +372,161 @@ public class LauncherActivity extends Activity {
                             "Edge to edge, under the camera hole too, and you see more at the sides. Nothing is stretched." });
             fsr = new Opt("FSR 1.0 upscaling", "DES_FSR", new String[] { "Off", "Ultra", "Quality", "Balanced", "Fast", "Fastest", "Own" },
                     new String[] { "", "1", "1", "1", "1", "1", "1" },
-                    new String[] { "The game is drawn in the size chosen above and enlarged to the screen by a plain filter.",
-                            "Ultra quality: drawn in 840p, enlarged 1.3 times. Hardly to be told from 1080p; the slowest.",
-                            "Quality: drawn in 720p, enlarged 1.5 times. Sharp, at about the speed of 720p.",
-                            "Balanced: drawn in 660p, enlarged 1.6 times.",
-                            "Performance: drawn in 540p, enlarged 2 times. Softer, much faster.",
-                            "Ultra performance: drawn in 360p, enlarged 3 times. Blurred far away, the fastest.",
+                    new String[] { "The game is drawn in the size chosen above and enlarged by a plain filter. The fastest: FSR itself costs frames.",
+                            "Ultra quality: drawn in 840p. The sharpest and the slowest.",
+                            "Quality: drawn in 720p. Sharp, somewhat slower than plain 720p.",
+                            "Balanced: drawn in 660p.",
+                            "Performance: drawn in 540p. Softer, faster.",
+                            "Ultra performance: drawn in 360p. Blurred far away, the fastest with FSR.",
                             "FSR with the size chosen in the row Resolution." });
             Opt fsrSharp = new Opt("FSR sharpness", "DES_FSR_SHARP", new String[] { "Off", "Low", "Medium", "High" }, new String[] { "0", "1", "", "3" },
                     new String[] { "Only enlarged, not sharpened.", "A little sharper.", "The usual choice.", "Very crisp; edges may look hard. Needs FSR, as the whole row does." });
             fsrSharp.sel = 2;
+            Opt fsrOut = new Opt("FSR work", "DES_FSR_OUT", new String[] { "Saving", "Full" }, new String[] { "", "panel" },
+                    new String[] { "FSR enlarges part of the way, the screen does the rest. Looks nearly the same and is faster.",
+                            "FSR enlarges to the screen's full size. Costs noticeably more frames." });
             List<Opt> pic = new ArrayList<>();
             List<Opt> fx = new ArrayList<>();
-            pic.add(preset); take("DES_RES_SCALE", pic); pic.add(shape); pic.add(fsr); pic.add(fsrSharp);
+            pic.add(preset); take("DES_RES_SCALE", pic); pic.add(shape); pic.add(fsr); pic.add(fsrSharp); pic.add(fsrOut);
             take("PS3_AA", pic); take("PS3_SHARPEN", pic); take("PS3_ANISO", pic); pic.add(tex); pic.add(detail);
             fx.add(shadows); take("DES_SHADOW_RES", fx); take("DES_SHADOW_SOFT", fx); fx.add(depth);
             fx.add(blur); fx.add(dof); fx.add(glow); fx.add(haze);
-            page = new Opt("Settings", "", new String[] { "Game", "Picture", "Effects" }, new String[] { "", "", "" },
-                    new String[] { "How the game runs.", "Size, sharpness, and a choice for everything at once.", "Shadows, light and blur: what may be left out for more frames." });
+            page = new Opt("Settings", "", new String[] { "Game", "Picture", "Effects", "Drivers" }, new String[] { "", "", "", "" },
+                    new String[] { "How the game runs.", "Size, sharpness, and a choice for everything at once.", "Shadows, light and blur: what may be left out for more frames.",
+                            "The driver of the video chip: the phone's own, one from GitHub, or a file of yours." });
             first = new ArrayList<>(opts); second = pic; third = fx;
             all.add(page); all.addAll(first); all.addAll(second); all.addAll(third);
             show(0);
         }
         private List<Opt> first, second, third;
+        private final List<Opt> fourth = new ArrayList<>();    // the drivers, made anew whenever something about them changes
+        private String driver = "", gpu = "", driverNote, deleting;
+        private boolean looked, driverBad;
+        private volatile boolean looking;
+        private volatile String loading;
+
+        private Opt driverRow(String id, String title, String[] chips, String[] hints) {
+            Opt o = new Opt(title, "", chips, new String[chips.length], hints);
+            o.driver = id;
+            for (Opt was : fourth) if (id.equals(was.driver) && was.sel < chips.length) o.sel = was.sel;
+            return o;
+        }
+
+        private void driverRows() {
+            final Context ctx = getContext();
+            final List<Opt> rows = new ArrayList<>();
+            final List<String> inApk = Drivers.available(ctx);
+            final String risk = " An open test driver, no root. If no picture comes, the next start uses the phone's driver.";
+            rows.add(driverRow("", "Phone's driver", new String[] { driver.isEmpty() ? "In use" : "Use" },
+                    new String[] { gpu.isEmpty() ? "The driver the phone came with." : "The driver the phone came with. Video chip: " + gpu + "." }));
+            boolean any = false;
+            for (DriverStore.Source s : DriverStore.SOURCES) {
+                final Map<String, String> got = DriverStore.info(ctx, s.id);
+                final boolean apk = inApk.contains(s.id), have = got != null || apk, mine = driver.equals(s.id);
+                final boolean fits = !gpu.isEmpty() && s.gpu.matcher(gpu).matches();
+                if (!fits && !mine && got == null && !(gpu.isEmpty() && apk)) continue;
+                final String tag = got != null ? got.get("tag") : apk ? s.bundled : "";
+                final boolean newest = s.tag != null && s.tag.equals(tag);
+                final String load = s.tag == null ? "GitHub: ?" : newest ? "Newest" : (have ? "Update " : "Download ") + s.tag;
+                final String from = s.name + (have ? " " + tag : "") + ", github.com/" + s.repo + ".";
+                final Opt o = driverRow(s.id, s.name, new String[] { mine ? "In use" : "Use", load, "Delete" },
+                        new String[] { from + (fits && !any ? " The first choice for " + gpu + "." : "") + risk,
+                                s.tag == null ? from + " GitHub has not been asked yet." : newest ? from + " There is nothing newer."
+                                        : from + " " + s.tag + ", " + Math.max(1, s.size >> 20) + " MB.",
+                                "Deletes the downloaded driver." + (apk ? " The one that came with the app stays." : "") });
+                o.off[0] = !have; o.off[1] = s.tag == null || newest; o.off[2] = got == null;
+                if (o.off[o.sel]) o.sel = !o.off[0] ? 0 : 1;
+                any |= fits;
+                rows.add(o);
+            }
+            for (String id : DriverStore.own(ctx)) {
+                final String name = Drivers.name(ctx, id);
+                rows.add(driverRow(id, name.length() > 15 ? name.substring(0, 14) + "…" : name, new String[] { driver.equals(id) ? "In use" : "Use", "Delete" },
+                        new String[] { name + ", your own file." + risk, "Deletes " + name + " from the app. Your file stays." }));
+            }
+            rows.add(driverRow("+file", "Your own driver", new String[] { "Choose file" },
+                    new String[] { "A driver package (.zip, as for AdrenoTools) or a library (.so). Only take drivers from people you trust." }));
+            rows.add(driverRow("+look", "On GitHub", new String[] { "Look again" },
+                    new String[] { gpu.isEmpty() || any ? "Looks for newer drivers for this phone's video chip." : "No known open driver fits " + gpu + "." }));
+            fourth.clear(); fourth.addAll(rows);
+            if (page.sel == 3) { show(3); if (focus > opts.size()) focus = opts.size(); }
+        }
+
+        private void note(String text, boolean bad) { driverNote = text; driverBad = bad; driverRows(); invalidate(); }
+
+        private void driverChip(Opt o, int i) {
+            final String id = o.driver;
+            final String wanted = o.labels[i];
+            if (!wanted.equals("Delete")) deleting = null;
+            if (loading != null) { invalidate(); return; }
+            driverNote = null;
+            if (id.equals("+file")) {
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                try { startActivityForResult(pick, PICK_DRIVER); } catch (Exception e) { note("This phone has no file chooser.", true); }
+            } else if (id.equals("+look")) lookForDrivers();
+            else if (i == 0) { driver = id; driverFailed = null; save(); note(null, false); }
+            else if (wanted.equals("Delete")) {
+                if (!id.equals(deleting)) { deleting = id; note("Delete this driver? Tap Delete again.", false); return; }
+                deleting = null;
+                DriverStore.delete(getContext(), id);
+                if (driver.equals(id) && !Drivers.has(getContext(), id)) driver = "";
+                save(); note("Deleted.", false);
+            } else {
+                final DriverStore.Source s = DriverStore.source(id);
+                if (s != null) inBackground("Downloading " + s.name + " " + s.tag + " ...", () -> {
+                    final long[] shown = { -1 };
+                    DriverStore.download(getContext(), s, (done, total) -> {
+                        final long pct = total <= 0 ? 0 : done * 100 / total;
+                        if (pct == shown[0]) return;
+                        shown[0] = pct;
+                        loading = "Downloading " + s.name + " " + s.tag + ": " + pct + "%";
+                        postInvalidate();
+                    });
+                    return s.name + " " + s.tag + " is ready. Press Use to play with it.";
+                });
+            }
+        }
+
+        void driverFile(Uri file) {
+            inBackground("Reading the file ...", () -> Drivers.name(getContext(), DriverStore.take(getContext(), file)) + " is ready. Press Use to play with it.");
+        }
+
+        private void inBackground(String what, java.util.concurrent.Callable<String> work) {
+            if (loading != null) return;
+            loading = what;
+            new Thread(() -> {
+                String text; boolean bad = false;
+                try { text = work.call(); } catch (Exception e) { text = "It did not work: " + e.getMessage(); bad = true; }
+                final String t = text; final boolean b = bad;
+                runOnUiThread(() -> { loading = null; note(t, b); });
+            }, "driver").start();
+            invalidate();
+        }
+
+        /** Which video chip this is, and what GitHub has for it. */
+        private void lookForDrivers() {
+            if (looking) return;
+            looking = looked = true;
+            new Thread(() -> {
+                String g = gpu, bad = null;
+                if (g.isEmpty()) try { g = DriverStore.gpu(); } catch (Exception e) { /* stays unknown */ }
+                final String name = g;
+                runOnUiThread(() -> { gpu = name; note(null, false); });
+                int found = 0;
+                for (DriverStore.Source s : DriverStore.SOURCES) {
+                    if (!s.gpu.matcher(name).matches()) continue;
+                    try { DriverStore.lookUp(s); found++; }
+                    catch (java.net.UnknownHostException e) { bad = "no connection to GitHub"; }
+                    catch (Exception e) { bad = s.name + ": " + e.getMessage(); }
+                }
+                final String text = bad != null ? "Not everything could be looked up: " + bad + "."
+                        : name.isEmpty() ? "The video chip could not be recognised." : found == 0 ? "No known open driver fits " + name + "."
+                        : "Video chip: " + name + ". Drivers for it on GitHub: " + found + ".";
+                final boolean b = bad != null;
+                runOnUiThread(() -> { looking = false; note(text, b); });
+            }, "driver-look").start();
+            invalidate();
+        }
 
         /** Moves the row of that setting to another page. */
         private void take(String key, List<Opt> to) {
@@ -403,7 +536,7 @@ public class LauncherActivity extends Activity {
         private void show(int which) {
             opts.clear();
             opts.add(page);
-            opts.addAll(which == 0 ? first : which == 1 ? second : third);
+            opts.addAll(which == 0 ? first : which == 1 ? second : which == 2 ? third : fourth);
         }
 
         private String get(String key) {
@@ -478,6 +611,12 @@ public class LauncherActivity extends Activity {
 
         private void step(Opt o, int d) {
             int i = o.sel + d;
+            if (o.driver != null) {       // left and right only go to a button, A presses it
+                while (i >= 0 && i < o.labels.length && o.off[i]) i += d;
+                if (i >= 0 && i < o.labels.length) o.sel = i;
+                invalidate();
+                return;
+            }
             while (i >= 0 && i < o.labels.length && o.off[i]) i += d;
             if (o == storage && (i < 0 || i >= o.labels.length)) i = o.sel;
             choose(o, i);
@@ -489,7 +628,7 @@ public class LauncherActivity extends Activity {
                         Uri.parse("package:" + getPackageName())));
                 return;
             }
-            if (!haveGame || !haveLib || moving != null) return;
+            if (!haveGame || !haveLib || moving != null || loading != null) return;
             save();
             play();
         }
@@ -510,6 +649,7 @@ public class LauncherActivity extends Activity {
                 case KeyEvent.KEYCODE_SPACE:
                     if (e.getRepeatCount() > 0) return true;
                     if (focus == n) go();
+                    else if (opts.get(focus).driver != null) choose(opts.get(focus), opts.get(focus).sel);
                     else { Opt o = opts.get(focus); int i = o.sel; do { i = (i + 1) % o.labels.length; } while (o.off[i] && i != o.sel); choose(o, i); }
                     return true;
                 default: return super.onKeyDown(code, e);
@@ -588,7 +728,7 @@ public class LauncherActivity extends Activity {
                 y = para(c, "The game files are not on this device yet. On the computer that built the app, run "
                         + "android/push_game.sh with this device connected.", lx, y, colW, 0.66f * u, WARN);
             if (driverFailed != null)
-                y = para(c, Drivers.name(driverFailed) + " gave no picture last time. The phone's own driver is chosen again.",
+                y = para(c, Drivers.name(getContext(), driverFailed) + " gave no picture last time. The phone's own driver is chosen again.",
                         lx, y, colW, 0.6f * u, WARN);
             if (!overridden.isEmpty())
                 para(c, "des.ini on this device sets " + String.join(", ", overridden)
@@ -621,7 +761,7 @@ public class LauncherActivity extends Activity {
                 for (int i = 0; i < o.labels.length; i++) {
                     RectF b = o.chip[i];
                     b.set(rx + labelW + i * (cw + 0.3f * u), ry + 0.15f * u, rx + labelW + i * (cw + 0.3f * u) + cw, ry + 0.15f * u + chipH);
-                    final boolean on = o.sel == i;
+                    final boolean on = o.driver == null ? o.sel == i : o.labels[i].equals("In use") || (f && o.sel == i);
                     p.setStyle(Paint.Style.FILL); p.setColor(on ? (f ? GOLD : 0xFF4A4334) : 0x66101012);
                     c.drawRoundRect(b, 0.14f * u, 0.14f * u, p);
                     p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(1.5f, u * 0.035f)); p.setColor(on ? GOLD : LINE);
@@ -641,6 +781,11 @@ public class LauncherActivity extends Activity {
                 Opt o = opts.get(focus);
                 String hint = o.hints[o.sel];
                 int color = INK;
+                if (page.sel == 3) {
+                    if (loading != null) hint = loading;
+                    else if (driverNote != null) { hint = driverNote; if (driverBad) color = WARN; }
+                    else if (looking) hint = "Looking for drivers on GitHub ...";
+                }
                 if (o == storage) {
                     if (moving != null) hint = moving;
                     else if (asked >= 0) { hint = "Move the game files to the " + (asked == 1 ? "SD card" : "phone") + "? Tap it again to start. It takes some minutes; your saves stay where they are."; color = GOLD; }
@@ -649,7 +794,7 @@ public class LauncherActivity extends Activity {
                 para(c, hint, rx, hy + 0.5f * u, rw, 0.62f * u, color);
             } else {
                 StringBuilder s = new StringBuilder();
-                for (Opt o : opts) { if (s.length() > 0) s.append("  ·  "); s.append(o.title).append(": ").append(o.labels[o.sel]); }
+                for (Opt o : opts) { if (o.driver != null) continue; if (s.length() > 0) s.append("  ·  "); s.append(o.title).append(": ").append(o.labels[o.sel]); }
                 para(c, s.toString(), rx, hy + 0.5f * u, rw, 0.58f * u, DIM);
             }
         }

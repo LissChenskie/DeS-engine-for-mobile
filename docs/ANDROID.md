@@ -320,6 +320,7 @@ row; touch works on every choice.
 | Screen | 16:9, Whole screen | `DES_SCREEN=window`: the picture fills the phone's screen, cutout included, and shows more to the sides; menus stay in the middle 16:9 |
 | FSR 1.0 upscaling | Off, Ultra, Quality, Balanced, Fast, Fastest, Own | `DES_FSR=1` and the size the game is drawn in: 840p, 720p, 660p, 540p, 360p; choosing one sets the row Resolution, Own keeps what is there. Costs video-chip time |
 | FSR sharpness | Off, Low, Medium, High | `DES_FSR_SHARP=0`, `1`, unset (2), `3`; only with FSR on |
+| FSR work | Saving, Full | `DES_FSR_OUT`: unset, 1.5 times the lines drawn and at least 720, the display does the rest; `panel`, the whole screen |
 | Screen rate | 120 Hz, System | `DES_DISPLAY_HZ=0` for System |
 | Motion blur, Depth of field, Glow, Heat haze | On, Off | `DES_MOTION_BLUR=0`, `DES_DOF=0`, `DES_GLOW=0`, `DES_HAZE=0` |
 | Far details | All, Fewer, Few, Fewest | `DES_DETAIL` 1 / 2 / 3: meshes of a few pixels are left out |
@@ -327,7 +328,7 @@ row; touch works on every choice.
 | Shadow size, Shadow blur, Shadow depth | | `DES_SHADOW_RES`, `DES_SHADOW_SOFT`, `VK_SHADOW16` |
 | Textures | Full, Half, Quarter | `DES_TEX` 1 / 2 |
 | FPS counter | On, Off | `DES_SHOW_FPS=0`: none |
-| Video driver | Phone's, A51, soulexit, JimVulkan | `DES_VK_DRIVER`: an open PanVK driver for this app alone, no root (`android/drivers/README.md`) |
+| Drivers (page) | Phone's, those in the app, downloaded ones, your own | `DES_VK_DRIVER`: an open driver for this app alone, no root (`android/drivers/README.md`). The page names the video chip, looks on GitHub for drivers that fit it, downloads them (SHA-256 checked) and takes a .zip or .so of your own |
 | New engine | On, Off | `DES_ENGINE2=0`: the old drawing path (docs/ENGINE2.md) |
 | Game files | Phone, SD card | moves them (tap twice); saves stay on the phone. Not tested on a device |
 

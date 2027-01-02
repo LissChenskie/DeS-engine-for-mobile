@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <string>
 #include "hook_impl.h"
@@ -14,7 +15,9 @@ extern "C" void* des_vk_driver_open(void)
     const char* hooks = getenv("DES_VK_HOOK_DIR");      /* <apk>!/lib/arm64-v8a */
     if (!dir || !*dir || !hooks || !*hooks) return nullptr;
     static std::string s_dir, s_hooks;
-    static const char* const so = "libvulkan_panfrost.so";
+    const char* const named = getenv("DES_VK_DRIVER_LIB");  /* the library of a package the player brought */
+    static std::string s_so = named && *named && !strchr(named, '/') ? named : "libvulkan_panfrost.so";
+    const char* const so = s_so.c_str();
     s_dir = dir; s_hooks = hooks;
     const char* why = nullptr;
     void* lib = nullptr;

@@ -14,6 +14,7 @@ import java.util.zip.ZipInputStream;
 
 /**
  * The Vulkan drivers the APK brings besides the phone's own (android/drivers/README.md): PanVK builds that need no root.
+ * More of them come from the Drivers page (DriverStore).
  * The chosen package is unpacked into the app's private storage, only that one is kept, and android/drivers opens it.
  *
  * The mark: a driver can fail before there is a picture, or take the whole phone down. A file named after it is written
@@ -31,10 +32,14 @@ final class Drivers {
     private static File home(Context c) { return new File(c.getFilesDir(), "drivers"); }
     private static File mark(Context c) { return new File(home(c), "starting"); }
 
-    static String name(String id) {
+    static String name(Context c, String id) {
         for (int i = 0; i < IDS.length; i++) if (IDS[i].equals(id)) return NAMES[i];
-        return id;
+        Map<String, String> m = DriverStore.info(c, id);
+        return m != null && m.get("name") != null ? m.get("name") : id;
     }
+
+    /** In the APK, downloaded, or the player's own. */
+    static boolean has(Context c, String id) { return DriverStore.info(c, id) != null || available(c).contains(id); }
 
     /** The packages in this APK. */
     static List<String> available(Context c) {
@@ -66,11 +71,13 @@ final class Drivers {
             Map<String, String> m = LauncherActivity.readIni(new File(dir, f));
             if (m.containsKey(KEY)) id = m.get(KEY);
         }
-        if (id.isEmpty() || !available(c).contains(id)) return;
+        if (id.isEmpty() || !has(c, id)) return;
         String bad = failed(c);
         if (bad != null) { Log.w("DeS", "driver " + bad + " did not reach a picture last time: the phone's driver"); return; }
         try {
-            File at = unpack(c, id);
+            Map<String, String> got = DriverStore.info(c, id);
+            File at = got != null ? new File(DriverStore.home(c), id) : unpack(c, id);
+            if (got != null) Os.setenv("DES_VK_DRIVER_LIB", got.get("lib"), true);
             try (FileOutputStream o = new FileOutputStream(mark(c))) {
                 o.write(id.getBytes("UTF-8"));
                 o.getFD().sync();       // it has to outlive a phone that hangs
