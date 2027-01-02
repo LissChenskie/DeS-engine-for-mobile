@@ -3753,7 +3753,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
  
  /* Float->int conversion per Book I 4.6.7: SATURATE out-of-range (positive
   * overflow => max, negative => min, NaN => min) and honor the rounding mode
-@@ -220,6 +221,527 @@
+@@ -220,6 +221,528 @@
  
  #include "ppu_vmx.h"   /* exact VMX semantics (runtime/ppu/ppu_vmx.h) */
  
@@ -3979,6 +3979,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
 +}
 +/* Is there any menu item at this place (menu units)? For a finger (cellPad.c): asked from another thread, a look at the
 + * last complete table, whose entries are plain numbers. */
++extern "C" int des_pt_items(void) { return des_pt_n[des_pt_fill ^ 1]; }      /* what can be pointed at now */
 +extern "C" int des_pt_over(float x, float y)
 +{
 +    const int t = des_pt_fill ^ 1, n = des_pt_n[t];
@@ -4281,7 +4282,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
  /* VM base pointer (defined by game project) */
  extern "C" uint8_t* vm_base;
  
-@@ -242,12 +764,14 @@
+@@ -242,12 +765,14 @@
  
  /* Drain pending trampolines after any call that might set g_trampoline_fn.
   * Converts cross-fragment fallthrough chains into iterative loops. */
@@ -4296,7 +4297,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
  } while(0)
  
  /* Each lifted function opens with PPU_MM_SNAP; its loads and stores use that
-@@ -36544,6 +37068,8 @@
+@@ -36544,6 +37069,8 @@
  
  void func_00F57490(ppu_context* ctx) {
      PPU_MM_SNAP
@@ -4305,7 +4306,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          uint64_t _cs_30 = ctx->gpr[30];
          uint64_t _cs_31 = ctx->gpr[31];
          vm_write64(ctx->gpr[1] + -0xA0, ctx->gpr[1]); ctx->gpr[1] += -0xA0;
-@@ -36560,6 +37086,7 @@
+@@ -36560,6 +37087,7 @@
          ctx->gpr[0] = (int64_t)(int32_t)(0);
  loc_00F574BC:
          ctx->gpr[3] = (int64_t)(int32_t)ctx->gpr[0];
@@ -4313,7 +4314,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          ctx->gpr[0] = vm_read64(ctx->gpr[1] + 0xB0);
          ctx->gpr[30] = _cs_30;
          ctx->gpr[31] = _cs_31;
-@@ -36615,6 +37142,7 @@
+@@ -36615,6 +37143,7 @@
          ctx->gpr[0] = ctx->gpr[9] - ctx->gpr[0];
          ctx->gpr[0] = ppc_rlw64(ctx->gpr[0], 1, 31, 31, 0, 0);
          ctx->gpr[3] = (int64_t)(int32_t)ctx->gpr[0];
@@ -4321,7 +4322,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          ctx->gpr[0] = vm_read64(ctx->gpr[1] + 0xB0);
          ctx->gpr[1] = ctx->gpr[1] + (int64_t)(0xA0);
          ctx->lr = ctx->gpr[0];
-@@ -47663,6 +48191,7 @@
+@@ -47663,6 +48192,7 @@
          vm_write64(ctx->gpr[1] + 0x28, ctx->gpr[2]);
          ctx->ctr = ctx->gpr[0];
          ctx->gpr[2] = vm_read32(ctx->gpr[11] + 0x4);
@@ -4329,7 +4330,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          ctx->lr = 0x00F611CC; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx);
          ctx->gpr[2] = vm_read64(ctx->gpr[1] + 0x28);
  loc_00F611D0:
-@@ -47732,6 +48261,7 @@
+@@ -47732,6 +48262,7 @@
          vm_write64(ctx->gpr[1] + 0x28, ctx->gpr[2]);
          ctx->ctr = ctx->gpr[0];
          ctx->gpr[2] = vm_read32(ctx->gpr[9] + 0x4);
@@ -4337,7 +4338,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          ctx->lr = 0x00F612D4; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx);
          ctx->gpr[2] = vm_read64(ctx->gpr[1] + 0x28);
          ctx->gpr[3] = ctx->gpr[29] | ctx->gpr[29];
-@@ -48606,6 +49136,7 @@
+@@ -48606,6 +49137,7 @@
          vm_write64(ctx->gpr[1] + 0x28, ctx->gpr[2]);
          ctx->ctr = ctx->gpr[0];
          ctx->gpr[2] = vm_read32(ctx->gpr[11] + 0x4);
@@ -4345,7 +4346,7 @@ diff -ruN a/recompiled/ppu_recomp_086.cpp b/recompiled/ppu_recomp_086.cpp
          ctx->lr = 0x00F61FC4; ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx);
          ctx->gpr[2] = vm_read64(ctx->gpr[1] + 0x28);
  loc_00F61FC8:
-@@ -49000,6 +49531,7 @@
+@@ -49000,6 +49532,7 @@
          vm_write64(ctx->gpr[1] + 0x28, ctx->gpr[2]);
          ctx->ctr = ctx->gpr[0];
          ctx->gpr[2] = vm_read32(ctx->gpr[9] + 0x4);

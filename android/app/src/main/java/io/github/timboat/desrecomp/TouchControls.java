@@ -42,11 +42,11 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     private boolean menuOpen, bare;      // bare: a menu is all there is, the controls are put away
     private int menuPointer = -1, bareVotes;
     private float menuX, menuY, menuFrom;
-    private boolean menuMoved;
+    private boolean menuMoved, title;       // title: PRESS START, where a finger anywhere will do
     private final Runnable watch = new Runnable() {
         @Override public void run() {
             final int s = menu(0, 0, 0);
-            menuOpen = (s & 1) != 0;
+            menuOpen = (s & 1) != 0; title = (s & 8) != 0;
             final boolean want = (s & 7) == 5;
             // a menu that opens or closes is without a state for some steps: only what stays is followed
             bareVotes = want == bare ? 0 : bareVotes + 1;
@@ -243,7 +243,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
                 final int id = e.getPointerId(idx);
                 final float x = e.getX(idx), y = e.getY(idx);
                 if (!bare && gear.contains(x, y)) { gearDown = true; break; }
-                if (menuOpen && menuPointer < 0 && (menu(3, x, y) != 0 || (bare && hit(x, y) == null))) {
+                if (menuOpen && menuPointer < 0 && (menu(3, x, y) != 0 || ((bare || title) && hit(x, y) == null))) {
                     menuPointer = id; menuX = x; menuY = menuFrom = y; menuMoved = false;
                     break;
                 }

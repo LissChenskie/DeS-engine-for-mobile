@@ -316,9 +316,10 @@ row; touch works on every choice.
 | Anti-aliasing | Off, FXAA, SMAA | `PS3_AA` |
 | Sharpen | Off, Light, Strong | `PS3_SHARPEN` 0.3 / 0.6 |
 | Texture filtering | Game's, 4x, 16x | `PS3_ANISO` |
-| Resolution | 1080p, 900p, 720p, 540p, 480p, 360p | `DES_RES_SCALE` |
+| Resolution | 1080p, 900p, 840p, 720p, 660p, 540p, 480p, 360p | `DES_RES_SCALE` |
 | Screen | 16:9, Whole screen | `DES_SCREEN=window`: the picture fills the phone's screen, cutout included, and shows more to the sides; menus stay in the middle 16:9 |
-| Upscaling | Plain, FSR 1.0 | `DES_FSR=1`: AMD's edge-adaptive enlargement, for resolutions below the screen's; costs video-chip time |
+| FSR 1.0 upscaling | Off, Ultra, Quality, Balanced, Fast, Fastest, Own | `DES_FSR=1` and the size the game is drawn in: 840p, 720p, 660p, 540p, 360p; choosing one sets the row Resolution, Own keeps what is there. Costs video-chip time |
+| FSR sharpness | Off, Low, Medium, High | `DES_FSR_SHARP=0`, `1`, unset (2), `3`; only with FSR on |
 | Screen rate | 120 Hz, System | `DES_DISPLAY_HZ=0` for System |
 | Motion blur, Depth of field, Glow, Heat haze | On, Off | `DES_MOTION_BLUR=0`, `DES_DOF=0`, `DES_GLOW=0`, `DES_HAZE=0` |
 | Far details | All, Fewer, Few, Fewest | `DES_DETAIL` 1 / 2 / 3: meshes of a few pixels are left out |

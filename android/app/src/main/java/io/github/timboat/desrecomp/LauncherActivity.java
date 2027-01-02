@@ -150,6 +150,8 @@ public class LauncherActivity extends Activity {
         private Bitmap art;
         private Opt storage;          // where the game files are; null when they are in neither of the app's folders
         private final List<Opt> all = new ArrayList<>();       // every row; opts is the page on the screen
+        private Opt fsr;                 // its choices set the row Resolution
+        private final String[] FSR_SIZES = { null, "840p", "720p", "660p", "540p", "360p", null };
         private Opt page, preset;     // which page; the graphics rows set together
         private Opt battery, background;   // switches of the system, not lines of the settings file (Background)
         private File card;
@@ -205,14 +207,17 @@ public class LauncherActivity extends Activity {
                     new String[] { "Asks for the screen's 120 Hz mode when it has one: a late frame is shown sooner.",
                             "Leaves the screen at the rate the system picks." }));
             opts.add(2, new Opt("Resolution", "DES_RES_SCALE",
-                    new String[] { "1080p", "900p", "720p", "540p", "480p", "360p" }, new String[] { "1080p", "900p", "720p", "540p", "480p", "360p" },
+                    new String[] { "1080p", "900p", "840p", "720p", "660p", "540p", "480p", "360p" },
+                    new String[] { "1080p", "900p", "840p", "720p", "660p", "540p", "480p", "360p" },
                     new String[] { "The screen's own height. More than twice the GPU work of 720p: slow on a Galaxy A51.",
                             "Half as much work again as 720p.",
+                            "A third more work than 720p.",
                             "The console's own size. For fast phones.",
+                            "A little less work than 720p.",
                             "960x544-class picture: close to half the GPU work of 720p.",
                             "For mid-range GPUs such as the Galaxy A51's Mali-G72.",
                             "The least GPU work. Small text gets hard to read." }));
-            opts.get(2).sel = midRange(ctx) ? 3 : 2;
+            opts.get(2).sel = midRange(ctx) ? 5 : 3;
             opts.add(new Opt("New engine", "DES_ENGINE2",
                     new String[] { "On", "Off" }, new String[] { "", "0" },
                     new String[] { "The rewritten drawing path.",
@@ -283,6 +288,7 @@ public class LauncherActivity extends Activity {
             }
             Map<String, String> des = readIni(new File(dir, "des.ini"));
             for (Opt o : all) if (des.containsKey(o.key)) overridden.add(o.title);
+            fsrNow();
             presetNow();
 
             try {
@@ -317,7 +323,9 @@ public class LauncherActivity extends Activity {
                 if (i >= PRESETS.length) return;               // "Own" is what the rows below make
                 for (int k = 0; k < PRESET_KEYS.length; k++) set(PRESET_KEYS[k], PRESETS[i][k]);
             }
+            if (o == fsr && FSR_SIZES[i] != null) set("DES_RES_SCALE", FSR_SIZES[i]);
             o.sel = i;
+            fsrNow();
             presetNow();
             save();
             invalidate();
@@ -361,12 +369,21 @@ public class LauncherActivity extends Activity {
             Opt shape = new Opt("Screen", "DES_SCREEN", new String[] { "16:9", "Whole screen" }, new String[] { "", "window" },
                     new String[] { "The console's shape, with black bars at the sides.",
                             "Edge to edge, under the camera hole too, and you see more at the sides. Nothing is stretched." });
-            Opt fsr = new Opt("Upscaling", "DES_FSR", new String[] { "Plain", "FSR 1.0" }, new String[] { "", "1" },
-                    new String[] { "The picture is enlarged to the screen by a plain filter.",
-                            "AMD's upscaler: cleaner edges, best with 540p or 720p. Costs some GPU time itself." });
+            fsr = new Opt("FSR 1.0 upscaling", "DES_FSR", new String[] { "Off", "Ultra", "Quality", "Balanced", "Fast", "Fastest", "Own" },
+                    new String[] { "", "1", "1", "1", "1", "1", "1" },
+                    new String[] { "The game is drawn in the size chosen above and enlarged to the screen by a plain filter.",
+                            "Ultra quality: drawn in 840p, enlarged 1.3 times. Hardly to be told from 1080p; the slowest.",
+                            "Quality: drawn in 720p, enlarged 1.5 times. Sharp, at about the speed of 720p.",
+                            "Balanced: drawn in 660p, enlarged 1.6 times.",
+                            "Performance: drawn in 540p, enlarged 2 times. Softer, much faster.",
+                            "Ultra performance: drawn in 360p, enlarged 3 times. Blurred far away, the fastest.",
+                            "FSR with the size chosen in the row Resolution." });
+            Opt fsrSharp = new Opt("FSR sharpness", "DES_FSR_SHARP", new String[] { "Off", "Low", "Medium", "High" }, new String[] { "0", "1", "", "3" },
+                    new String[] { "Only enlarged, not sharpened.", "A little sharper.", "The usual choice.", "Very crisp; edges may look hard. Needs FSR, as the whole row does." });
+            fsrSharp.sel = 2;
             List<Opt> pic = new ArrayList<>();
             List<Opt> fx = new ArrayList<>();
-            pic.add(preset); take("DES_RES_SCALE", pic); pic.add(shape); pic.add(fsr);
+            pic.add(preset); take("DES_RES_SCALE", pic); pic.add(shape); pic.add(fsr); pic.add(fsrSharp);
             take("PS3_AA", pic); take("PS3_SHARPEN", pic); take("PS3_ANISO", pic); pic.add(tex); pic.add(detail);
             fx.add(shadows); take("DES_SHADOW_RES", fx); take("DES_SHADOW_SOFT", fx); fx.add(depth);
             fx.add(blur); fx.add(dof); fx.add(glow); fx.add(haze);
@@ -396,6 +413,13 @@ public class LauncherActivity extends Activity {
 
         private void set(String key, String value) {
             for (Opt o : all) if (o.key.equals(key)) for (int i = 0; i < o.values.length; i++) if (o.values[i].equals(value) && !o.off[i]) o.sel = i;
+        }
+
+        /** With FSR on, the mode is the one whose size the row Resolution shows. */
+        private void fsrNow() {
+            if (fsr.sel == 0) return;
+            fsr.sel = FSR_SIZES.length - 1;
+            for (int i = 1; i < FSR_SIZES.length - 1; i++) if (FSR_SIZES[i].equals(get("DES_RES_SCALE"))) fsr.sel = i;
         }
 
         private void presetNow() {
